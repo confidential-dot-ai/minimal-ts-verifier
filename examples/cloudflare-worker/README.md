@@ -4,7 +4,7 @@
 
 - A Cron Trigger runs `attest` every 10 minutes when the key record in KV is missing or expires within 20 minutes, and writes the new record to KV.
 - The fetch handler reads the record from KV and seals each request to it with `send`. When no record is stored, it attests on demand.
-- When the router answers HTTP 401 or a `route_digest_changed` or `router_digest_changed` refusal, the router has not run the request. The handler then gets a new record and sends the request once more. Before attesting, the handler re-reads the record from KV and takes a KV lease, so isolates that see another's new record or lease wait for it instead of attesting. KV has no compare-and-swap and its reads can be seconds stale, so several isolates may still attest at once. Each attestation costs about 0.1 s of CPU, one handshake and a few Intel PCS requests; if that matters, hold the record in a Durable Object instead.
+- When the router answers HTTP 401, the record has expired, or the router answers a `route_digest_changed` or `router_digest_changed` refusal, the router has not run the request. The handler re-reads the record from KV, attests only if KV still holds the record that failed, and sends the request once more. KV has no compare-and-swap, so isolates that fail at the same moment may each attest. Each attestation costs about 10-50 ms of CPU, one handshake and a few Intel PCS requests. In our tests 240 concurrent requests on a failed record caused 1 to 26 attestations, and all succeeded. A KV lease that made isolates wait for each other did not reduce that and added seconds of latency: KV reads lag the writes by seconds, and KV allows about one write per second to a key. If you need exactly one attestation at a time, hold the record in a Durable Object.
 - Any other failure may have reached the backend. The handler answers 502 and does not retry.
 - The handler drops the incoming `host`, hop-by-hop, `cf-*`, `x-forwarded-*`, `x-real-ip`, `true-client-ip` and `forwarded` headers, so the end user's address does not reach the backend. It forwards every other header, including `authorization`.
 
@@ -12,14 +12,14 @@ The Worker does not authenticate its callers. Anyone who can reach it can send r
 
 ## Requirements
 
-- Workers Paid. An `attest` takes about 0.2-0.3 s of CPU, more than the Free plan allows.
+- Workers Paid. An `attest` took 7-53 ms of CPU and a streamed chat completion 15-47 ms in our tests, more than the Free plan's 10 ms.
 - A router on c8s v0.143.0 or later, with a front door that serves a certificate from a public CA (mode `acme` or `webpki`). A Worker's `fetch()` answers 526 for a `ta`-mode front door.
 
 ## Configure
 
 | name                | kind          | value                                                                               |
 | ------------------- | ------------- | ----------------------------------------------------------------------------------- |
-| `RECORDS`           | KV binding    | holds the key record and the lease                                                  |
+| `RECORDS`           | KV binding    | holds the key record                                                                |
 | `ROUTER_URL`        | var           | where the Worker reaches the router, such as `https://api.example.com`              |
 | `ROUTER_HOST`       | var, optional | the host the router routes sealed requests by; defaults to the host of `ROUTER_URL` |
 | `MESH_CA_PEM`       | secret        | the cluster's mesh CA certificates, PEM; concatenate several during a CA rotation   |

@@ -26,11 +26,8 @@ interface Env {
 }
 
 const RECORD = "c8s:record"
-const LEASE = "c8s:lease"
 /** Refresh a record that expires within this many seconds. The cron runs every 10 minutes. */
 const REFRESH_BEFORE = 20 * 60
-/** How long one Worker may attest before another may try again. */
-const LEASE_SECONDS = 60
 
 const list = (s?: string) => (s?.trim() ? s.split(/[\s,]+/).filter(Boolean) : undefined)
 const pins = (env: Env): Pins => ({
@@ -42,7 +39,6 @@ const pins = (env: Env): Pins => ({
 const seconds = () => Math.floor(Date.now() / 1000)
 // The router key outlives a record, so a new record may carry the same key ID.
 const same = (a?: KeyRecord, b?: KeyRecord) => JSON.stringify(a) === JSON.stringify(b)
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 async function stored(env: Env): Promise<KeyRecord | undefined> {
   const record = (await env.RECORDS.get(RECORD, "json")) as KeyRecord | null
@@ -51,27 +47,20 @@ async function stored(env: Env): Promise<KeyRecord | undefined> {
 
 async function refresh(env: Env): Promise<KeyRecord> {
   const record = await attest(env.ROUTER_URL, pins(env))
-  await env.RECORDS.put(RECORD, JSON.stringify(record), { expiration: record.expiresAt })
   console.log(`attested: key ${record.keyId}, route ${record.routeDigests[0]}, router ${record.routerDigests[0] || "unstamped"}`)
+  // KV allows about one write per second to a key; a record that is not stored still serves this isolate.
+  await env.RECORDS.put(RECORD, JSON.stringify(record), { expiration: record.expiresAt }).catch((e) => console.error(`storing the record: ${e}`))
   return record
 }
 
 /**
- * A record other than `stale`: one another Worker stored, or a fresh one.
- * A Worker that sees a lease waits up to 5 s for the record its holder
- * writes, then attests itself. KV has no compare-and-swap and reads can be
- * stale, so this narrows concurrent attestation but does not prevent it.
+ * A record other than `stale`: one another isolate stored meanwhile, or a
+ * fresh one. KV has no compare-and-swap, so isolates that fail at the same
+ * moment may each attest. A KV lease that made them wait did not help (see README).
  */
 async function replace(env: Env, stale?: KeyRecord): Promise<KeyRecord> {
-  for (let attempt = 0; ; attempt++) {
-    const record = await stored(env)
-    if (record && !same(record, stale)) return record
-    const lease = (await env.RECORDS.get(LEASE, "json")) as { until: number } | null
-    if (!lease || lease.until < seconds() || attempt === 5) break
-    await sleep(1000)
-  }
-  await env.RECORDS.put(LEASE, JSON.stringify({ until: seconds() + LEASE_SECONDS }), { expirationTtl: LEASE_SECONDS })
-  return refresh(env)
+  const record = await stored(env)
+  return record && !same(record, stale) ? record : refresh(env)
 }
 
 // One lookup per isolate at a time; the record is shared by every request it serves.
