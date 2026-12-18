@@ -105,17 +105,6 @@ Both files run unchanged in a Worker. [`examples/cloudflare-worker`](examples/cl
 
 The verifier fetches Intel's collateral from Intel PCS on every `attest`. Intel PCS sends no CORS headers, so in a browser pass `{ fetch }` as the third argument to serve those four URLs from your own cache.
 
-## What it leaves out
-
-Compared with `c8s verify` and c8s-verify-js, these files do not check:
-
-- RTMR[3], the operator key seed and the measured policy history.
-- The content of the allowlist the mesh leaf is stamped with: it can pin the allowlist digest only.
-- Init data (MRCONFIGID) and the CC event log.
-- Operator-signed route manifests: it pins route digests or takes the attested one, and does not read the manifest.
-
-It does not support SEV-SNP, v5 quotes, a TCB status other than `UpToDate`, sessions, following sessions or shared sessions.
-
 ## Test
 
 The tests reproduce the Confidential Kubernetes golden vectors for the handshake, the router key, the sealed requests and the sealed responses byte for byte, and verify recorded TDX quotes against recorded Intel collateral:
