@@ -3,7 +3,7 @@
 // handshake's quote, since only a TD can quote a fresh transcript.
 import { ml_kem768_x25519 as xwing } from "@noble/post-quantum/hybrid.js"
 import { decode, encode } from "cborg"
-import * as c8s from "../c8s.ts"
+import * as c8s from "../attestation.ts"
 
 type Bytes = Uint8Array<ArrayBuffer>
 export interface Mesh {

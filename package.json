@@ -4,12 +4,12 @@
   "description": "Verify a C8s TDX router and send requests through its X-Wing tunnel, in one TypeScript file.",
   "private": true,
   "type": "module",
-  "exports": "./c8s.ts",
+  "exports": "./attestation.ts",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test test/c8s.test.ts test/worker.test.ts",
+    "test": "node --test test/attestation.test.ts test/worker.test.ts",
     "typecheck": "tsc",
     "lint": "biome ci --error-on-warnings .",
     "format": "biome check --write ."

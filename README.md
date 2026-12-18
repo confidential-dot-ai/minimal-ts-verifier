@@ -1,12 +1,12 @@
 # minimal-ts-verifier
 
-One TypeScript file, [`c8s.ts`](c8s.ts), that verifies a C8s router runs in an Intel TDX TEE and then sends requests through its over-encrypted tunnel. It is a small alternative to the full c8s-verify-js library for a client with fixed pins.
+One TypeScript file, [`attestation.ts`](attestation.ts), that verifies a C8s router runs in an Intel TDX TEE and then sends requests through its over-encrypted tunnel. It is a small alternative to the full c8s-verify-js library for a client with fixed pins.
 
 The file has two dependencies: `@noble/post-quantum` for the X-Wing key exchange and `cborg` for the tunnel's CBOR envelopes. Hashing, HKDF, AES-GCM and ECDSA use WebCrypto. There is no WASM and no native code.
 
 ## Install
 
-Copy `c8s.ts` into your project and install the dependencies. The `--before` date keeps npm from resolving a release newer than the ones this file was tested with:
+Copy `attestation.ts` into your project and install the dependencies. The `--before` date keeps npm from resolving a release newer than the ones this file was tested with:
 
 ```sh
 npm install --save-exact @noble/post-quantum@0.8.0 cborg@7.0.0 --before=2026-12-11
@@ -19,7 +19,7 @@ npm install --save-exact @noble/post-quantum@0.8.0 cborg@7.0.0 --before=2026-12-
 `attest` runs one attested handshake and returns the router's public key as a key record. `send` seals one request to that key:
 
 ```ts
-import { attest, send } from "./c8s.ts"
+import { attest, send } from "./attestation.ts"
 
 const record = await attest("https://ROUTER_HOST", {
   meshCaPem: MESH_CA_PEM,
@@ -75,7 +75,7 @@ Every sealed request names the record's route and router digests. The router ref
 
 ## Run in a Cloudflare Worker
 
-`c8s.ts` runs unchanged in a Worker. Two things differ from Node:
+`attestation.ts` runs unchanged in a Worker. Two things differ from Node:
 
 - The router must serve a certificate from a public CA (front-door mode `acme` or `webpki`). A Worker's `fetch()` answers 526 for a certificate the Trust Authority issues (mode `ta`).
 - Isolates share no memory, so store the key record in Workers KV or a Durable Object and run `attest` only when the stored record is missing or expired.
