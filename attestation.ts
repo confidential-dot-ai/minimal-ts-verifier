@@ -409,17 +409,40 @@ export async function openResponse(requestSecret: CryptoKey, sessionId: Bytes, r
 
 // ---- attest-pq and the router key ----
 
-export interface Pins {
-  /** The cluster's mesh CA certificate, PEM. */
-  meshCaPem: string
-  /** The node image's launch measurements, 96 hex characters each. */
+/** The launch measurements of one node image, 96 hex characters each. */
+export interface Image {
   mrtd: string
   rtmr1: string
   rtmr2: string
-  /** SHA-256 of the route manifest, 64 hex characters (`c8s routes digest`). */
-  routeDigest: string
+}
+
+/** What `attest` accepts. A list allows any one of its values, as during a blue/green rollout. */
+export interface Pins {
+  /** The cluster's mesh CA certificates, PEM. Without it any genuine C8s router passes. */
+  meshCaPem: string | string[]
+  /** The node images the router may run. Not pinned when absent: the quote is still verified. */
+  images?: Image[]
+  /** SHA-256 of the route manifest, 64 hex characters (`c8s routes digest`). Without it the router's attested digest is used. */
+  routeDigest?: string | string[]
   /** SHA-256 of the allowlist the router's leaf must be stamped with, 64 hex characters. Not checked when absent. */
-  allowlistDigest?: string
+  allowlistDigest?: string | string[]
+}
+
+/**
+ * Verifies a TDX quote and returns its measurements, hex. A replacement for
+ * `verifyTdxQuote` must check as much: the chain up to the Intel SGX root,
+ * the CRLs, current collateral, TCB status UpToDate and a non-debug TD.
+ * `attest` still checks that the report data binds the handshake.
+ */
+export type VerifyQuote = (quote: Uint8Array) => Promise<{ reportData: string; mrtd: string; rtmr: string[] }>
+
+export interface AttestOptions {
+  /** Fetches the router's handshake and, for the built-in verifier, Intel's collateral. */
+  fetch?: Fetch
+  /** Milliseconds since the epoch. */
+  now?: number
+  /** Defaults to `verifyTdxQuote`. */
+  verifyQuote?: VerifyQuote
 }
 
 /**
@@ -470,8 +493,10 @@ function routerDigest(leaf: Cert): string {
  * The record expires one hour after the handshake. Call `attest` again then,
  * or once `send` fails with HTTP 401 or a digest refusal.
  */
-export async function attest(baseUrl: string, pins: Pins, options: { fetch?: Fetch; now?: number } = {}): Promise<KeyRecord> {
+export async function attest(baseUrl: string, pins: Pins, options: AttestOptions = {}): Promise<KeyRecord> {
   const { fetch: fetcher = fetch, now = Date.now() } = options
+  const verifyQuote = options.verifyQuote ?? ((quote: Bytes) => verifyTdxQuote(quote, { fetch: fetcher, now }))
+  const allowed = (pin: string | string[] | undefined, value: string) => pin === undefined || [pin].flat().includes(value)
   // The handshake still exchanges a session key; this client never uses that session.
   const ek = xwing.keygen().publicKey as Bytes
   const nonce = rand(32)
@@ -486,22 +511,29 @@ export async function attest(baseUrl: string, pins: Pins, options: { fetch?: Fet
   must(bundle.version === "c8s/attest-pq/v1" && bundle.platform === "tdx", "not a TDX attest-pq bundle")
   must(bundle.nonce === b64url(nonce) && bundle.xwing_ek === b64url(ek), "bundle does not echo the request")
   must(typeof bundle.front_door_mode === "string" && bundle.front_door_mode, "bundle lacks front_door_mode")
-  must(bundle.route_digest === pins.routeDigest && /^[0-9a-f]{64}$/.test(pins.routeDigest), "route digest is not the pinned one")
+  const routeDigest = bundle.route_digest
+  must(typeof routeDigest === "string" && /^[0-9a-f]{64}$/.test(routeDigest), "bundle lacks a route digest")
+  must(allowed(pins.routeDigest, routeDigest), "route digest is not a pinned one")
   const ct = b64(bundle.xwing_ct)
   const sid = b64(bundle.session_id)
   must(ct.length === 1120 && sid.length === 16, "bad key exchange sizes")
 
-  // The leaf must be issued by the pinned CA and prove it holds its key over this transcript.
-  const ca = cert(pem(pins.meshCaPem)[0])
+  // The leaf must be issued by a pinned CA and prove it holds its key over this transcript.
+  const proof = bundle.identity_proof
+  const cas = await Promise.all(
+    [pins.meshCaPem]
+      .flat()
+      .flatMap(pem)
+      .map(async (der) => ({ ca: cert(der), hash: await digest("SHA-256", der) })),
+  )
+  const pinned = cas.find((c) => b64url(c.hash) === proof?.mesh_ca_sha256)
+  must(pinned, "mesh CA is not a pinned one")
+  const { ca, hash: caHash } = pinned
   const leaf = cert(pem(bundle.ta_cert_pem)[0])
   await requireIssued(leaf, ca, now, 5 * 60_000)
-  const [caHash, leafHash] = await Promise.all([digest("SHA-256", ca.der), digest("SHA-256", leaf.der)])
-  const proof = bundle.identity_proof
-  must(
-    proof?.algorithm === "ecdsa-sha384" && proof.mesh_ca_sha256 === b64url(caHash) && proof.leaf_sha256 === b64url(leafHash),
-    "identity proof names other certificates",
-  )
-  const transcript = await transcriptHash(utf8("c8s-verify/v1"), utf8(bundle.front_door_mode), caHash, leafHash, ek, ct, sid, nonce, unhex(pins.routeDigest))
+  const leafHash = await digest("SHA-256", leaf.der)
+  must(proof.algorithm === "ecdsa-sha384" && proof.leaf_sha256 === b64url(leafHash), "identity proof names other certificates")
+  const transcript = await transcriptHash(utf8("c8s-verify/v1"), utf8(bundle.front_door_mode), caHash, leafHash, ek, ct, sid, nonce, unhex(routeDigest))
   must(await verify(leaf.spki, "SHA-384", b64(proof.signature), transcript), "identity proof signature is invalid")
 
   // The same leaf key signs the router key for this transcript.
@@ -513,17 +545,20 @@ export async function attest(baseUrl: string, pins: Pins, options: { fetch?: Fet
   const statement = await transcriptHash(utf8("c8s/router-key/v1"), keyId, routerEk, transcript)
   must(await verify(leaf.spki, "SHA-384", b64(rk.proof), statement), "router key proof is invalid")
   const allowlistDigest = routerDigest(leaf)
-  must(pins.allowlistDigest === undefined || pins.allowlistDigest === allowlistDigest, "router allowlist digest is not the pinned one")
+  must(allowed(pins.allowlistDigest, allowlistDigest), "router allowlist digest is not a pinned one")
 
-  const td = await verifyTdxQuote(b64(bundle.evidence.quote), { fetch: fetcher, now })
+  const td = await verifyQuote(b64(bundle.evidence.quote))
   must(td.reportData === hex(transcript) + "00".repeat(16), "quote does not bind this handshake")
-  must(td.mrtd === pins.mrtd && td.rtmr[1] === pins.rtmr1 && td.rtmr[2] === pins.rtmr2, "node image measurements are not the pinned ones")
+  must(
+    !pins.images || pins.images.some((i) => i.mrtd === td.mrtd && i.rtmr1 === td.rtmr[1] && i.rtmr2 === td.rtmr[2]),
+    "node image measurements are not a pinned image's",
+  )
 
   return {
     version: 1,
     keyId: b64url(keyId),
     xwingEk: b64url(routerEk),
-    routeDigests: [pins.routeDigest],
+    routeDigests: [routeDigest],
     routerDigests: [allowlistDigest],
     expiresAt: Math.floor(now / 1000) + 3600,
   }

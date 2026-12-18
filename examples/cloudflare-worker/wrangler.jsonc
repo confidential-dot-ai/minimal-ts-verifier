@@ -1,0 +1,13 @@
+{
+  // No nodejs_compat: attestation.ts runs on Web APIs alone.
+  "name": "c8s-attestation-check",
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-01",
+  "triggers": { "crons": ["*/10 * * * *"] },
+  "kv_namespaces": [{ "binding": "RECORDS", "id": "REPLACE_WITH_KV_NAMESPACE_ID" }],
+  "vars": {
+    "ROUTER_URL": "https://ROUTER_HOST"
+    // Optional: "ROUTER_HOST", "IMAGE_PINS", "ROUTE_DIGESTS", "ALLOWLIST_DIGESTS".
+  }
+  // MESH_CA_PEM is set with `wrangler secret put MESH_CA_PEM`.
+}

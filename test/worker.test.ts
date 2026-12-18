@@ -42,7 +42,7 @@ function mintMesh() {
   return { caPem: readFileSync(at("ca.pem"), "utf8"), leafPem: readFileSync(at("leaf.pem"), "utf8"), leafKeyPem: readFileSync(at("leaf.key"), "utf8") }
 }
 
-test("c8s.ts in the Workers runtime", async (t) => {
+test("attestation.ts in the Workers runtime", async (t) => {
   const tunnel = json("tunnel_v2_vectors.json")
   // An origin for the Worker's own fetch(): echoes a body, and streams a sealed response in pieces.
   const origin = createServer(async (request, response) => {

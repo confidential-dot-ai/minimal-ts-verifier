@@ -3,7 +3,7 @@
 // handshake's quote, since only a TD can quote a fresh transcript.
 import { ml_kem768_x25519 as xwing } from "@noble/post-quantum/hybrid.js"
 import { decode, encode } from "cborg"
-import * as c8s from "../c8s.ts"
+import * as c8s from "../attestation.ts"
 
 type Bytes = Uint8Array<ArrayBuffer>
 export interface Mesh {
@@ -31,9 +31,15 @@ export const ROUTE_DIGEST = "55".repeat(32)
 
 /**
  * `fetch` serves attest-pq and the tunnel and passes anything else to
- * `fallback`. `change` edits a bundle before it leaves.
+ * `fallback`. `quote` is base64, or made from the transcript hash.
+ * `change` edits a bundle before it leaves.
  */
-export async function mockRouter(mesh: Mesh, quote: string, fallback: typeof fetch, change: (bundle: any) => void = () => {}) {
+export async function mockRouter(
+  mesh: Mesh,
+  quote: string | ((transcript: Bytes) => string),
+  fallback: typeof fetch,
+  change: (bundle: any) => void = () => {},
+) {
   const key = xwing.keygen()
   const keyId = crypto.getRandomValues(new Uint8Array(16))
   const leafKey = await subtle.importKey("pkcs8", der(mesh.leafKeyPem), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"])
@@ -67,7 +73,7 @@ export async function mockRouter(mesh: Mesh, quote: string, fallback: typeof fet
       version: "c8s/attest-pq/v1",
       platform: "tdx",
       nonce: request.nonce,
-      evidence: { quote },
+      evidence: { quote: typeof quote === "string" ? quote : quote(transcript) },
       ta_cert_pem: mesh.leafPem + mesh.caPem,
       front_door_mode: "acme",
       xwing_ek: request.xwing_ek,
