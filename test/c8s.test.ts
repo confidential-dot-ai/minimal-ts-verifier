@@ -215,6 +215,11 @@ test("send", async (t) => {
   await t.test("raises a sealed refusal", () =>
     assert.rejects(send("/refused"), (e: any) => e instanceof c8s.TunnelRefusal && e.status === 503 && e.code === "route_digest_changed" && hex(e.members.get("route_digest") as Uint8Array) === "66".repeat(32)))
   await t.test("reports an unsealed answer", () => assert.rejects(send("/a", {}, { ...router.record, keyId: Buffer.alloc(16).toString("base64url") }), /unsealed HTTP 401/))
+  await t.test("sends the key ID as unpadded base64url whatever the record's encoding", async () => {
+    const padded = (s: string) => Buffer.from(s, "base64url").toString("base64")
+    const response = await send("/a", {}, { ...router.record, keyId: padded(router.record.keyId), xwingEk: padded(router.record.xwingEk) })
+    assert.equal(response.status, 200)
+  })
   await t.test("refuses an expired record", () => assert.rejects(send("/a", {}, { ...router.record, expiresAt: Math.floor(Date.now() / 1000) }), /expired/))
   await t.test("refuses a malformed record", () => assert.rejects(send("/a", {}, { ...router.record, routerDigests: [] }), /malformed key record/))
 })

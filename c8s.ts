@@ -569,7 +569,7 @@ export async function send(baseUrl: string, record: KeyRecord, path: string, req
   const requestId = crypto.getRandomValues(new Uint8Array(16))
   const sealed = await fetcher(new URL("/.well-known/c8s/tunnel", baseUrl), {
     method: "POST",
-    headers: { "x-c8s-session": record.keyId, "content-type": "application/octet-stream" },
+    headers: { "x-c8s-session": b64url(keyId), "content-type": "application/octet-stream" },
     body: cat(ciphertext, await sealRequest(requestSecret, keyId, plaintext, requestId, timestamp)),
   })
   // Anything but a sealed 200 is unauthenticated: it says nothing about whether the request ran.
