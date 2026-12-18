@@ -14,13 +14,11 @@ const text = (b: Bytes) => new TextDecoder("utf-8", { fatal: true }).decode(b)
 const hex = (b: Iterable<number>) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("")
 const unhex = (s: string): Bytes => Uint8Array.from(s.match(/../g) ?? [], (x) => parseInt(x, 16))
 const b64 = (s: string): Bytes => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))
-const b64url = (b: Bytes) =>
-  btoa(String.fromCharCode(...b))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "")
+const b64url = (b: Bytes) => btoa(String.fromCharCode(...b)).replace(/[+/=]/g, (c) => (c === "+" ? "-" : c === "/" ? "_" : ""))
 const digest = async (h: Hash, b: Bytes): Promise<Bytes> => new Uint8Array(await subtle.digest(h, b))
-const pem = (s: string) => [...s.matchAll(/-----BEGIN CERTIFICATE-----([^-]+)-----END CERTIFICATE-----/g)].map((m) => b64(m[1].replace(/\s/g, "")))
+const pem = (s: string) => [...s.matchAll(/-----BEGIN CERTIFICATE-----([^-]+)-----END CERTIFICATE-----/g)].map((m) => b64(m[1]))
+const rand = (n: number): Bytes => crypto.getRandomValues(new Uint8Array(n))
+const beInt = (b: Bytes) => b.reduce((n, x) => n * 256 + x, 0)
 
 function cat(...parts: ArrayLike<number>[]): Bytes {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
@@ -32,7 +30,7 @@ function cat(...parts: ArrayLike<number>[]): Bytes {
   return out
 }
 
-function be(n: number, size: 4 | 8): Bytes {
+function be(n: number, size: number): Bytes {
   const out = new Uint8Array(size)
   new DataView(out.buffer).setUint32(size - 4, n)
   return out
@@ -44,51 +42,47 @@ function must(ok: unknown, message: string): asserts ok {
 
 // ---- DER, X.509 and ECDSA ----
 
-interface Tlv {
-  tag: number
-  body: Bytes
-  raw: Bytes
-}
+type Tlv = { tag: number; body: Bytes; raw: Bytes }
 
 function tlvs(b: Bytes): Tlv[] {
   const out: Tlv[] = []
   for (let i = 0; i < b.length; ) {
     const start = i
     const tag = b[i++]
-    let length = b[i++]
-    if (length & 0x80) {
-      const n = length & 0x7f
+    let len = b[i++]
+    if (len & 0x80) {
+      const n = len & 0x7f
       must(n >= 1 && n <= 4, "unsupported DER length")
-      length = 0
-      for (let k = 0; k < n; k++) length = length * 256 + b[i++]
+      len = beInt(b.subarray(i, i + n))
+      i += n
     }
-    must(i + length <= b.length, "truncated DER")
-    out.push({ tag, body: b.subarray(i, i + length), raw: b.subarray(start, i + length) })
-    i += length
+    must(i + len <= b.length, "truncated DER")
+    out.push({ tag, body: b.subarray(i, i + len), raw: b.subarray(start, i + len) })
+    i += len
   }
   return out
 }
+const unwrap = (b: Bytes) => tlvs(b)[0].body
 
 const sigHash = (algorithm: Tlv): Hash => {
-  const oid = hex(tlvs(algorithm.body)[0].body)
-  must(oid === "2a8648ce3d040302" || oid === "2a8648ce3d040303", "certificate is not ECDSA-signed")
-  return oid.endsWith("2") ? "SHA-256" : "SHA-384"
+  const h = ({ "2a8648ce3d040302": "SHA-256", "2a8648ce3d040303": "SHA-384" } as Record<string, Hash>)[hex(unwrap(algorithm.body))]
+  must(h, "certificate is not ECDSA-signed")
+  return h
 }
 
-function time(t: Tlv): number {
-  const s = text(t.body)
-  const m = /^(\d{2,4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)Z$/.exec(s)
-  must(m && (t.tag === 0x17 ? m[1].length === 2 : t.tag === 0x18 && m[1].length === 4), "bad DER time")
-  const year = t.tag === 0x18 ? +m[1] : +m[1] + (+m[1] < 50 ? 2000 : 1900)
-  return Date.UTC(year, +m[2] - 1, +m[3], +m[4], +m[5], +m[6])
+function time({ tag, body }: Tlv): number {
+  const s = text(body)
+  const full = tag === 0x17 ? (s < "5" ? "20" : "19") + s : tag === 0x18 ? s : ""
+  must(/^\d{14}Z$/.test(full), "bad DER time")
+  return Date.parse(full.replace(/(....)(..)(..)(..)(..)/, "$1-$2-$3T$4:$5:"))
 }
 
 function cert(der: Bytes) {
-  const [tbs, algorithm, signature] = tlvs(tlvs(der)[0].body)
+  const [tbs, algorithm, signature] = tlvs(unwrap(der))
   const f = tlvs(tbs.body)
   const o = f[0].tag === 0xa0 ? 1 : 0
   const [notBefore, notAfter] = tlvs(f[o + 3].body).map(time)
-  const extensions = f.find((x) => x.tag === 0xa3)
+  const ext = f.find((x) => x.tag === 0xa3)
   return {
     der,
     notBefore,
@@ -100,10 +94,11 @@ function cert(der: Bytes) {
     issuer: hex(f[o + 2].raw),
     subject: hex(f[o + 4].raw),
     spki: f[o + 5].raw,
-    extensions: extensions ? tlvs(tlvs(extensions.body)[0].body).map((e) => tlvs(e.body)) : [],
+    extensions: ext ? tlvs(unwrap(ext.body)).map((e) => tlvs(e.body)) : [],
   }
 }
 type Cert = ReturnType<typeof cert>
+type Issuer = Pick<Cert, "subject" | "spki">
 
 /** The value of the extension with this OID, if the certificate carries it. */
 function extension(c: Cert, oid: string): Bytes | undefined {
@@ -117,24 +112,22 @@ function extension(c: Cert, oid: string): Bytes | undefined {
  * A DER signature as long as a raw one is read as raw and does not verify.
  */
 async function verify(spki: Bytes, hash: Hash, signature: Bytes, data: Bytes): Promise<boolean> {
-  const curve = hex(tlvs(tlvs(tlvs(spki)[0].body)[0].body)[1].body)
-  must(curve === "2a8648ce3d030107" || curve === "2b81040022", "unsupported curve")
-  const size = curve === "2b81040022" ? 48 : 32
+  const size = ({ "2a8648ce3d030107": 32, "2b81040022": 48 } as Record<string, number>)[hex(tlvs(unwrap(unwrap(spki)))[1].body)]
+  must(size, "unsupported curve")
   let raw = signature
   if (signature.length !== 2 * size) {
     raw = new Uint8Array(2 * size)
-    tlvs(tlvs(signature)[0].body).forEach((int, i) => {
+    tlvs(unwrap(signature)).forEach((int, i) => {
       const n = int.body.subarray(int.body.findIndex((x) => x !== 0))
       must(i < 2 && n.length <= size, "bad ECDSA signature")
       raw.set(n, (i + 1) * size - n.length)
     })
   }
-  const namedCurve = size === 48 ? "P-384" : "P-256"
-  const key = await subtle.importKey("spki", spki, { name: "ECDSA", namedCurve }, false, ["verify"])
+  const key = await subtle.importKey("spki", spki, { name: "ECDSA", namedCurve: `P-${size * 8}` }, false, ["verify"])
   return subtle.verify({ name: "ECDSA", hash }, key, raw, data)
 }
 
-async function requireIssued(child: Cert, parent: Cert, now: number, skew = 0) {
+async function requireIssued(child: Cert, parent: Issuer, now: number, skew = 0) {
   must(child.issuer === parent.subject, "certificate issuer does not match")
   must(await verify(parent.spki, child.hash, child.signature, child.tbs), "certificate signature is invalid")
   must(child.notBefore - skew <= now && now <= child.notAfter, "certificate is not valid now")
@@ -142,34 +135,24 @@ async function requireIssued(child: Cert, parent: Cert, now: number, skew = 0) {
 
 // ---- Intel TDX quote (v4) with PCS collateral ----
 
-const INTEL_SGX_ROOT_CA = cert(
-  pem(`-----BEGIN CERTIFICATE-----
-MIICjzCCAjSgAwIBAgIUImUM1lqdNInzg7SVUr9QGzknBqwwCgYIKoZIzj0EAwIw
-aDEaMBgGA1UEAwwRSW50ZWwgU0dYIFJvb3QgQ0ExGjAYBgNVBAoMEUludGVsIENv
-cnBvcmF0aW9uMRQwEgYDVQQHDAtTYW50YSBDbGFyYTELMAkGA1UECAwCQ0ExCzAJ
-BgNVBAYTAlVTMB4XDTE4MDUyMTEwNDUxMFoXDTQ5MTIzMTIzNTk1OVowaDEaMBgG
-A1UEAwwRSW50ZWwgU0dYIFJvb3QgQ0ExGjAYBgNVBAoMEUludGVsIENvcnBvcmF0
-aW9uMRQwEgYDVQQHDAtTYW50YSBDbGFyYTELMAkGA1UECAwCQ0ExCzAJBgNVBAYT
-AlVTMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEC6nEwMDIYZOj/iPWsCzaEKi7
-1OiOSLRFhWGjbnBVJfVnkY4u3IjkDYYL0MxO4mqsyYjlBalTVYxFP2sJBK5zlKOB
-uzCBuDAfBgNVHSMEGDAWgBQiZQzWWp00ifODtJVSv1AbOScGrDBSBgNVHR8ESzBJ
-MEegRaBDhkFodHRwczovL2NlcnRpZmljYXRlcy50cnVzdGVkc2VydmljZXMuaW50
-ZWwuY29tL0ludGVsU0dYUm9vdENBLmRlcjAdBgNVHQ4EFgQUImUM1lqdNInzg7SV
-Ur9QGzknBqwwDgYDVR0PAQH/BAQDAgEGMBIGA1UdEwEB/wQIMAYBAf8CAQEwCgYI
-KoZIzj0EAwIDSQAwRgIhAOW/5QkR+S9CiSDcNoowLuPRLsWGf/Yi7GSX94BgwTwg
-AiEA4J0lrHoMs+Xo5o/sX6O9QWxHRAvZUGOdRQ7cvqRXaqI=
------END CERTIFICATE-----`)[0],
-)
 const PCS = "https://api.trustedservices.intel.com"
 const ROOT_CRL = "https://certificates.trustedservices.intel.com/IntelSGXRootCA.der"
 const P256_SPKI_PREFIX = unhex("3059301306072a8648ce3d020106082a8648ce3d03010703420004")
 const OID_SGX = "2a864886f84d010d01"
+// Intel SGX Root CA (CN=Intel SGX Root CA, O=Intel Corporation, L=Santa Clara, ST=CA, C=US): P-256 SPKI and DER subject.
+const INTEL_SGX_ROOT_CA: Issuer = {
+  spki: cat(P256_SPKI_PREFIX, b64("C6nEwMDIYZOj/iPWsCzaEKi71OiOSLRFhWGjbnBVJfVnkY4u3IjkDYYL0MxO4mqsyYjlBalTVYxFP2sJBK5zlA==")),
+  subject: hex(
+    b64("MGgxGjAYBgNVBAMMEUludGVsIFNHWCBSb290IENBMRowGAYDVQQKDBFJbnRlbCBDb3Jwb3JhdGlvbjEUMBIGA1UEBwwLU2FudGEgQ2xhcmExCzAJBgNVBAgMAkNBMQswCQYDVQQGEwJVUw=="),
+  ),
+}
 
 /** A chain served by Intel, leaf first, verified up to the pinned root. */
 async function intelChain(pemText: string, now: number): Promise<Cert[]> {
+  const rootKey = hex(INTEL_SGX_ROOT_CA.spki)
   const chain = pem(pemText)
     .map(cert)
-    .filter((c) => hex(c.der) !== hex(INTEL_SGX_ROOT_CA.der))
+    .filter((c) => c.subject !== INTEL_SGX_ROOT_CA.subject || hex(c.spki) !== rootKey)
   must(chain.length >= 1, "no Intel certificate chain")
   for (const [i, c] of chain.entries()) await requireIssued(c, chain[i + 1] ?? INTEL_SGX_ROOT_CA, now)
   return chain
@@ -182,20 +165,20 @@ async function get(fetcher: Fetch, url: string): Promise<Response> {
 }
 
 /** The serial numbers a current CRL of this issuer revokes. */
-async function revoked(fetcher: Fetch, url: string, issuer: Cert, now: number): Promise<Set<string>> {
-  const der = new Uint8Array(await (await get(fetcher, url)).arrayBuffer())
-  const [tbs, algorithm, signature] = tlvs(tlvs(der)[0].body)
+async function revoked(fetcher: Fetch, url: string, issuer: Issuer, now: number): Promise<Set<string>> {
+  const [tbs, algorithm, signature] = tlvs(unwrap(await (await get(fetcher, url)).bytes()))
   must(await verify(issuer.spki, sigHash(algorithm), signature.body.subarray(1), tbs.raw), "CRL signature is invalid")
   const fields = tlvs(tbs.body)
   const [thisUpdate, nextUpdate] = fields.filter((f) => f.tag === 0x17 || f.tag === 0x18).map(time)
   must(thisUpdate <= now && now <= nextUpdate, "CRL is not current")
   const [, name, entries] = fields.filter((f) => f.tag === 0x30)
   must(hex(name.raw) === issuer.subject, "CRL issuer does not match")
-  return new Set(entries ? tlvs(entries.body).map((e) => hex(tlvs(e.body)[0].body)) : [])
+  return new Set(entries ? tlvs(entries.body).map((e) => hex(unwrap(e.body))) : [])
 }
 
 /** The Intel-signed member `name` of a PCS answer, once its signature and dates hold. */
-async function signedJson(fetcher: Fetch, url: string, chainHeader: string, name: string, rootRevoked: Set<string>, now: number) {
+async function signedJson(fetcher: Fetch, path: string, chainHeader: string, name: string, rootRevoked: Set<string>, now: number) {
+  const url = `${PCS}/tdx/certification/v4/${path}`
   const response = await get(fetcher, url)
   const [signer] = await intelChain(decodeURIComponent(response.headers.get(chainHeader) ?? ""), now)
   must(signer.subject.includes(hex(utf8("Intel SGX TCB Signing"))), "collateral signer is not the TCB signing certificate")
@@ -209,31 +192,18 @@ async function signedJson(fetcher: Fetch, url: string, chainHeader: string, name
 }
 
 function pckTcb(pck: Cert) {
-  const entries = (b: Bytes) =>
-    new Map(
-      tlvs(b)
-        .map((e) => tlvs(e.body))
-        .map(([oid, value]) => [hex(oid.body), value.body]),
-    )
-  const sgx = entries(tlvs(extension(pck, OID_SGX) ?? utf8(""))[0]?.body ?? utf8(""))
-  const tcb = entries(sgx.get(OID_SGX + "02") ?? utf8(""))
-  const int = (oid: string) => {
-    const v = tcb.get(OID_SGX + "02" + oid)
+  const entries = (b?: Bytes) => new Map(tlvs(b ?? new Uint8Array()).map((e) => [hex(unwrap(e.body)), tlvs(e.body)[1].body]))
+  const sgx = entries(tlvs(extension(pck, OID_SGX) ?? new Uint8Array())[0]?.body)
+  const tcb = entries(sgx.get(OID_SGX + "02"))
+  const svns = Array.from({ length: 17 }, (_, i) => {
+    const v = tcb.get(OID_SGX + "02" + hex([i + 1]))
     must(v && v.length <= 4, "PCK certificate lacks a TCB component")
-    return v.reduce((n, x) => n * 256 + x, 0)
-  }
-  return {
-    fmspc: hex(sgx.get(OID_SGX + "04") ?? []),
-    pceId: hex(sgx.get(OID_SGX + "03") ?? []),
-    pceSvn: int("11"),
-    cpuSvn: Array.from({ length: 16 }, (_, i) => int(hex([i + 1]))),
-  }
+    return beInt(v)
+  })
+  return { fmspc: hex(sgx.get(OID_SGX + "04") ?? []), pceId: hex(sgx.get(OID_SGX + "03") ?? []), pceSvn: svns[16], cpuSvn: svns }
 }
 
-interface TcbLevel {
-  tcb: { sgxtcbcomponents: { svn: number }[]; tdxtcbcomponents: { svn: number }[]; pcesvn: number; isvsvn: number }
-  tcbStatus: string
-}
+type TcbLevel = { tcb: { sgxtcbcomponents: { svn: number }[]; tdxtcbcomponents: { svn: number }[]; pcesvn: number; isvsvn: number }; tcbStatus: string }
 
 export interface TdReport {
   mrtd: string
@@ -283,12 +253,11 @@ export async function verifyTdxQuote(quote: Bytes, options: { fetch?: Fetch; now
   must(!rootRevoked.has(intermediate.serial), "PCK issuer certificate is revoked")
   const ca = ["platform", "processor"].find((name) => intermediate.subject.includes(hex(utf8(`Intel SGX PCK P${name.slice(1)} CA`))))
   must(ca, "PCK certificate issuer is not an Intel PCK CA")
-  const pckRevoked = await revoked(fetcher, `${PCS}/sgx/certification/v4/pckcrl?ca=${ca}&encoding=der`, intermediate, now)
-  must(!pckRevoked.has(pck.serial), "PCK certificate is revoked")
+  must(!(await revoked(fetcher, `${PCS}/sgx/certification/v4/pckcrl?ca=${ca}&encoding=der`, intermediate, now)).has(pck.serial), "PCK certificate is revoked")
 
   const platform = pckTcb(pck)
-  const tcb = await signedJson(fetcher, `${PCS}/tdx/certification/v4/tcb?fmspc=${platform.fmspc}`, "TCB-Info-Issuer-Chain", "tcbInfo", rootRevoked, now)
-  const qe = await signedJson(fetcher, `${PCS}/tdx/certification/v4/qe/identity`, "SGX-Enclave-Identity-Issuer-Chain", "enclaveIdentity", rootRevoked, now)
+  const tcb = await signedJson(fetcher, `tcb?fmspc=${platform.fmspc}`, "TCB-Info-Issuer-Chain", "tcbInfo", rootRevoked, now)
+  const qe = await signedJson(fetcher, "qe/identity", "SGX-Enclave-Identity-Issuer-Chain", "enclaveIdentity", rootRevoked, now)
   const masked = (value: Bytes, mask: string) => hex(value.map((x, i) => x & unhex(mask)[i]))
   const lower = (s: unknown) => String(s).toLowerCase()
 
@@ -305,48 +274,39 @@ export async function verifyTdxQuote(quote: Bytes, options: { fetch?: Fetch; now
 
   // The first level whose every component the platform meets names its status.
   const teeSvn = body.subarray(0, 16)
-  const from = teeSvn[1] > 0 ? 2 : 0
-  const levels: Record<string, { tcbStatus: string } | undefined> = {
-    platform: tcb.tcbLevels.find(
-      (l: TcbLevel) =>
-        l.tcb.sgxtcbcomponents.length === 16 &&
-        l.tcb.tdxtcbcomponents.length === 16 &&
-        l.tcb.sgxtcbcomponents.every((c, i) => platform.cpuSvn[i] >= c.svn) &&
-        platform.pceSvn >= l.tcb.pcesvn &&
-        l.tcb.tdxtcbcomponents.every((c, i) => i < from || teeSvn[i] >= c.svn),
-    ),
-    QE: qe.tcbLevels.find((l: TcbLevel) => qeReport[258] + qeReport[259] * 256 >= l.tcb.isvsvn),
+  const meets = (comps: { svn: number }[], actual: ArrayLike<number>, from = 0) => comps.length === 16 && comps.every((c, i) => i < from || actual[i] >= c.svn)
+  const checkTcb = (name: string, list: TcbLevel[] | undefined, ok: (t: TcbLevel["tcb"]) => boolean) => {
+    const status = list?.find((l) => ok(l.tcb))?.tcbStatus
+    must(status === "UpToDate", `${name} TCB status is ${status ?? "unknown"}, not UpToDate`)
   }
-  if (teeSvn[1] > 0) {
-    levels["TDX module"] = tcb.tdxModuleIdentities
-      .find((m: { id: string; tcbLevels: TcbLevel[] }) => lower(m.id) === "tdx_" + hex([teeSvn[1]]))
-      ?.tcbLevels.find((l: TcbLevel) => teeSvn[0] >= l.tcb.isvsvn)
-  }
-  for (const [name, level] of Object.entries(levels)) {
-    must(level?.tcbStatus === "UpToDate", `${name} TCB status is ${level?.tcbStatus ?? "unknown"}, not UpToDate`)
+  checkTcb(
+    "platform",
+    tcb.tcbLevels,
+    (t) => meets(t.sgxtcbcomponents, platform.cpuSvn) && platform.pceSvn >= t.pcesvn && meets(t.tdxtcbcomponents, teeSvn, teeSvn[1] ? 2 : 0),
+  )
+  checkTcb("QE", qe.tcbLevels, (t) => qeReport[258] + qeReport[259] * 256 >= t.isvsvn)
+  if (teeSvn[1]) {
+    const mod = tcb.tdxModuleIdentities.find((m: { id: string; tcbLevels: TcbLevel[] }) => lower(m.id) === "tdx_" + hex([teeSvn[1]]))
+    checkTcb("TDX module", mod?.tcbLevels, (t) => teeSvn[0] >= t.isvsvn)
   }
 
-  return {
-    mrtd: hex(body.subarray(136, 184)),
-    mrConfigId: hex(body.subarray(184, 232)),
-    rtmr: [0, 1, 2, 3].map((i) => hex(body.subarray(328 + 48 * i, 376 + 48 * i))),
-    reportData: hex(body.subarray(520, 584)),
-  }
+  const slice = (a: number, n = 48) => hex(body.subarray(a, a + n))
+  return { mrtd: slice(136), mrConfigId: slice(184), rtmr: [0, 1, 2, 3].map((i) => slice(328 + 48 * i)), reportData: slice(520, 64) }
 }
 
 // ---- Tunnel record layer v2 ----
 
 export const hkdfKey = (secret: Bytes) => subtle.importKey("raw", secret, "HKDF", false, ["deriveBits", "deriveKey"])
+const hkdf = (salt: Bytes, info: string) => ({ name: "HKDF", hash: "SHA-256", salt, info: utf8(info) })
 const frameKey = (requestSecret: CryptoKey, salt: Bytes, info: string, usage: KeyUsage) =>
-  subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt, info: utf8(info) }, requestSecret, { name: "AES-GCM", length: 256 }, false, [usage])
-const frameNonce = (frame: number) => cat(be(0, 4), be(frame, 8))
+  subtle.deriveKey(hkdf(salt, info), requestSecret, { name: "AES-GCM", length: 256 }, false, [usage])
 
 /** Seal one request plaintext; `timestamp` is whole Unix seconds. */
 export async function sealRequest(requestSecret: CryptoKey, sessionId: Bytes, plaintext: Bytes, requestId: Bytes, timestamp: number): Promise<Bytes> {
   const stamp = cat(requestId, be(timestamp, 8))
   const key = await frameKey(requestSecret, stamp, "c8s-verify/v2/c2s", "encrypt")
   const additionalData = cat(utf8("c8s-verify/v2/tunnel-request"), sessionId, stamp, [1])
-  return cat(stamp, new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv: frameNonce(0), additionalData }, key, plaintext)))
+  return cat(stamp, new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv: be(0, 12), additionalData }, key, plaintext)))
 }
 
 /** A sealed refusal: the router authenticated the request and refused it. */
@@ -368,13 +328,7 @@ export class TunnelRefusal extends Error {
  * `timestamp`. Resolves once the head authenticates; the body stream fails if
  * a frame does not authenticate or the response is cut short.
  */
-export async function openResponse(
-  requestSecret: CryptoKey,
-  sessionId: Bytes,
-  requestId: Bytes,
-  timestamp: number,
-  sealed: ReadableStream<Uint8Array>,
-): Promise<Response> {
+export async function openResponse(requestSecret: CryptoKey, sessionId: Bytes, requestId: Bytes, timestamp: number, sealed: ReadableStream<Uint8Array>) {
   const reader = sealed.getReader()
   let buffered: Bytes = new Uint8Array(0)
   let ended = false
@@ -393,34 +347,33 @@ export async function openResponse(
     return out
   }
 
-  const responseId = await take(16)
-  const key = await frameKey(requestSecret, cat(requestId, be(timestamp, 8), responseId), "c8s-verify/v2/s2c", "decrypt")
-  const aad = cat(utf8("c8s-verify/v2/tunnel-response"), sessionId, requestId, responseId)
-  let frames = 0
-  let final = false
-  const frame = async (): Promise<Bytes> => {
-    const header = await take(5)
-    const size = new DataView(header.buffer, header.byteOffset).getUint32(1)
-    must(header[0] <= 1 && size >= 16 && size <= 65536, "malformed tunnel frame")
-    const iv = frameNonce(frames++)
-    const additionalData = cat(aad, [header[0]])
-    const plaintext = await subtle.decrypt({ name: "AES-GCM", iv, additionalData }, key, await take(size)).catch(() => {
-      throw new Error("c8s: tunnel frame failed authentication")
-    })
-    if (header[0] === 1) {
-      await fill(1)
-      must(buffered.length === 0, "bytes after the final tunnel frame")
-      final = true
+  try {
+    const responseId = await take(16)
+    const key = await frameKey(requestSecret, cat(requestId, be(timestamp, 8), responseId), "c8s-verify/v2/s2c", "decrypt")
+    const aad = cat(utf8("c8s-verify/v2/tunnel-response"), sessionId, requestId, responseId)
+    let frames = 0
+    let final = false
+    const frame = async (): Promise<Bytes> => {
+      const header = await take(5)
+      const size = beInt(header.subarray(1))
+      must(header[0] <= 1 && size >= 16 && size <= 65536, "malformed tunnel frame")
+      const additionalData = cat(aad, [header[0]])
+      const plaintext = await subtle.decrypt({ name: "AES-GCM", iv: be(frames++, 12), additionalData }, key, await take(size)).catch(() => {
+        throw new Error("c8s: tunnel frame failed authentication")
+      })
+      if (header[0] === 1) {
+        await fill(1)
+        must(buffered.length === 0, "bytes after the final tunnel frame")
+        final = true
+      }
+      return new Uint8Array(plaintext)
     }
-    return new Uint8Array(plaintext)
-  }
 
-  const openHead = async () => {
     // A head is a definite-length map of distinct text keys.
     const head = decode(await frame(), { useMaps: true, rejectDuplicateMapKeys: true, allowIndefinite: false })
     must(head instanceof Map && [...head.keys()].every((k) => typeof k === "string"), "malformed tunnel response head")
-    must(Number.isInteger(head.get("status")), "malformed tunnel response status")
-    const status = head.get("status") as number
+    const status = head.get("status")
+    must(typeof status === "number" && Number.isInteger(status), "malformed tunnel response status")
     const headers = head.get("headers") ?? []
     if (head.has("error")) {
       const code = head.get("error")
@@ -432,27 +385,26 @@ export async function openResponse(
       Array.isArray(headers) && headers.every((h) => Array.isArray(h) && h.length === 2 && h.every((s) => typeof s === "string")),
       "malformed tunnel response headers",
     )
-    const body = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        while (!final) {
-          const chunk = await frame()
-          if (chunk.length) {
-            controller.enqueue(chunk)
-            break
+    let body: ReadableStream<Uint8Array> | null = null
+    if ([204, 205, 304].includes(status)) {
+      while (!final) await frame()
+    } else {
+      body = new ReadableStream({
+        async pull(controller) {
+          while (!final) {
+            const chunk = await frame()
+            if (chunk.length) return controller.enqueue(chunk)
           }
-        }
-        if (final) controller.close()
-      },
-      cancel: (reason) => reader.cancel(reason),
-    })
-    if (![204, 205, 304].includes(status)) return new Response(body, { status, headers: headers as [string, string][] })
-    while (!final) await frame()
-    return new Response(null, { status, headers: headers as [string, string][] })
-  }
-  return openHead().catch(async (error) => {
+          controller.close()
+        },
+        cancel: (reason) => reader.cancel(reason),
+      })
+    }
+    return new Response(body, { status, headers: headers as [string, string][] })
+  } catch (error) {
     await reader.cancel(error).catch(() => {})
     throw error
-  })
+  }
 }
 
 // ---- attest-pq and the router key ----
@@ -494,22 +446,20 @@ export interface TunnelRequest {
 }
 
 const OID_MATCHED_WORKLOAD = "2b0601040184864a0105"
-const KEY_LIFETIME_SECONDS = 3600
 
 /** SHA-384 over length-prefixed fields: the attest-pq transcript and the router key statement. */
 export const transcriptHash = (...fields: Bytes[]) => digest("SHA-384", cat(...fields.flatMap((f) => [be(f.length, 4), f])))
 
 /** The request secret of one key request, from its own encapsulation. */
 export async function keyRequestSecret(sharedSecret: Bytes, keyId: Bytes, ciphertext: Bytes): Promise<Bytes> {
-  const params = { name: "HKDF", hash: "SHA-256", salt: cat(keyId, ciphertext), info: utf8("c8s-verify/v2/request-key") }
-  return new Uint8Array(await subtle.deriveBits(params, await hkdfKey(sharedSecret), 256))
+  return new Uint8Array(await subtle.deriveBits(hkdf(cat(keyId, ciphertext), "c8s-verify/v2/request-key"), await hkdfKey(sharedSecret), 256))
 }
 
 /** The allowlist digest stamped on a verified mesh leaf, in hex; empty without a stamp. */
 function routerDigest(leaf: Cert): string {
   const stamp = extension(leaf, OID_MATCHED_WORKLOAD)
   if (!stamp) return ""
-  const [version, name, allowlistVersion, allowlistDigest, ...rest] = tlvs(tlvs(stamp)[0].body)
+  const [version, name, allowlistVersion, allowlistDigest, ...rest] = tlvs(unwrap(stamp))
   must(hex(version.raw) === "020101" && name.tag === 0x16 && allowlistVersion.tag === 0x16, "malformed matched-workload stamp")
   must(allowlistDigest.tag === 0x04 && allowlistDigest.body.length === 32 && !rest.length, "malformed matched-workload stamp")
   return hex(allowlistDigest.body)
@@ -524,7 +474,7 @@ export async function attest(baseUrl: string, pins: Pins, options: { fetch?: Fet
   const { fetch: fetcher = fetch, now = Date.now() } = options
   // The handshake still exchanges a session key; this client never uses that session.
   const ek = xwing.keygen().publicKey as Bytes
-  const nonce = crypto.getRandomValues(new Uint8Array(32))
+  const nonce = rand(32)
 
   const response = await fetcher(new URL("/.well-known/c8s/attest-pq", baseUrl), {
     method: "POST",
@@ -537,41 +487,31 @@ export async function attest(baseUrl: string, pins: Pins, options: { fetch?: Fet
   must(bundle.nonce === b64url(nonce) && bundle.xwing_ek === b64url(ek), "bundle does not echo the request")
   must(typeof bundle.front_door_mode === "string" && bundle.front_door_mode, "bundle lacks front_door_mode")
   must(bundle.route_digest === pins.routeDigest && /^[0-9a-f]{64}$/.test(pins.routeDigest), "route digest is not the pinned one")
-  const ciphertext = b64(bundle.xwing_ct)
-  const sessionId = b64(bundle.session_id)
-  must(ciphertext.length === 1120 && sessionId.length === 16, "bad key exchange sizes")
+  const ct = b64(bundle.xwing_ct)
+  const sid = b64(bundle.session_id)
+  must(ct.length === 1120 && sid.length === 16, "bad key exchange sizes")
 
   // The leaf must be issued by the pinned CA and prove it holds its key over this transcript.
   const ca = cert(pem(pins.meshCaPem)[0])
   const leaf = cert(pem(bundle.ta_cert_pem)[0])
   await requireIssued(leaf, ca, now, 5 * 60_000)
-  const caHash = await digest("SHA-256", ca.der)
-  const leafHash = await digest("SHA-256", leaf.der)
+  const [caHash, leafHash] = await Promise.all([digest("SHA-256", ca.der), digest("SHA-256", leaf.der)])
   const proof = bundle.identity_proof
   must(
     proof?.algorithm === "ecdsa-sha384" && proof.mesh_ca_sha256 === b64url(caHash) && proof.leaf_sha256 === b64url(leafHash),
     "identity proof names other certificates",
   )
-  const transcript = await transcriptHash(
-    utf8("c8s-verify/v1"),
-    utf8(bundle.front_door_mode),
-    caHash,
-    leafHash,
-    ek,
-    ciphertext,
-    sessionId,
-    nonce,
-    unhex(pins.routeDigest),
-  )
+  const transcript = await transcriptHash(utf8("c8s-verify/v1"), utf8(bundle.front_door_mode), caHash, leafHash, ek, ct, sid, nonce, unhex(pins.routeDigest))
   must(await verify(leaf.spki, "SHA-384", b64(proof.signature), transcript), "identity proof signature is invalid")
 
   // The same leaf key signs the router key for this transcript.
-  must(bundle.router_key, "bundle has no router_key: the router is older than c8s v0.143.0")
-  const keyId = b64(bundle.router_key.key_id)
-  const routerEk = b64(bundle.router_key.xwing_ek)
+  const rk = bundle.router_key
+  must(rk, "bundle has no router_key: the router is older than c8s v0.143.0")
+  const keyId = b64(rk.key_id)
+  const routerEk = b64(rk.xwing_ek)
   must(keyId.length === 16 && routerEk.length === 1216, "bad router key sizes")
   const statement = await transcriptHash(utf8("c8s/router-key/v1"), keyId, routerEk, transcript)
-  must(await verify(leaf.spki, "SHA-384", b64(bundle.router_key.proof), statement), "router key proof is invalid")
+  must(await verify(leaf.spki, "SHA-384", b64(rk.proof), statement), "router key proof is invalid")
   const allowlistDigest = routerDigest(leaf)
   must(pins.allowlistDigest === undefined || pins.allowlistDigest === allowlistDigest, "router allowlist digest is not the pinned one")
 
@@ -585,7 +525,7 @@ export async function attest(baseUrl: string, pins: Pins, options: { fetch?: Fet
     xwingEk: b64url(routerEk),
     routeDigests: [pins.routeDigest],
     routerDigests: [allowlistDigest],
-    expiresAt: Math.floor(now / 1000) + KEY_LIFETIME_SECONDS,
+    expiresAt: Math.floor(now / 1000) + 3600,
   }
 }
 
@@ -617,14 +557,14 @@ export async function send(baseUrl: string, record: KeyRecord, path: string, req
   })
 
   const { cipherText, sharedSecret } = xwing.encapsulate(ek)
-  const ciphertext = cipherText as Bytes
-  const requestSecret = await hkdfKey(await keyRequestSecret(sharedSecret as Bytes, keyId, ciphertext))
+  const ct = cipherText as Bytes
+  const requestSecret = await hkdfKey(await keyRequestSecret(sharedSecret as Bytes, keyId, ct))
   sharedSecret.fill(0)
-  const requestId = crypto.getRandomValues(new Uint8Array(16))
+  const requestId = rand(16)
   const sealed = await fetcher(new URL("/.well-known/c8s/tunnel", baseUrl), {
     method: "POST",
     headers: { "x-c8s-session": b64url(keyId), "content-type": "application/octet-stream" },
-    body: cat(ciphertext, await sealRequest(requestSecret, keyId, plaintext, requestId, timestamp)),
+    body: cat(ct, await sealRequest(requestSecret, keyId, plaintext, requestId, timestamp)),
   })
   // Anything but a sealed 200 is unauthenticated: it says nothing about whether the request ran.
   must(
