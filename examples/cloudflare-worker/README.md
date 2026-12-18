@@ -4,7 +4,7 @@
 
 - A Cron Trigger runs `attest` every 10 minutes when the key record in KV is missing or expires within 20 minutes, and writes the new record to KV.
 - The fetch handler reads the record from KV and seals each request to it with `send`. When no record is stored, it attests on demand.
-- When the router answers HTTP 401 or a `route_digest_changed` or `router_digest_changed` refusal, the router has not run the request. The handler then gets a new record and sends the request once more. A KV lease stops many isolates from attesting at once; KV has no compare-and-swap, so it makes duplicate attestation rare, not impossible.
+- When the router answers HTTP 401 or a `route_digest_changed` or `router_digest_changed` refusal, the router has not run the request. The handler then gets a new record and sends the request once more. Before attesting, the handler re-reads the record from KV and takes a KV lease, so isolates that see another's new record or lease wait for it instead of attesting. KV has no compare-and-swap and its reads can be seconds stale, so several isolates may still attest at once. Each attestation costs about 0.1 s of CPU, one handshake and a few Intel PCS requests; if that matters, hold the record in a Durable Object instead.
 - Any other failure may have reached the backend. The handler answers 502 and does not retry.
 - The handler drops the incoming `host`, hop-by-hop, `cf-*`, `x-forwarded-*`, `x-real-ip`, `true-client-ip` and `forwarded` headers, so the end user's address does not reach the backend. It forwards every other header, including `authorization`.
 

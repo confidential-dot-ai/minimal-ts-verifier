@@ -40,6 +40,8 @@ const pins = (env: Env): Pins => ({
   allowlistDigest: list(env.ALLOWLIST_DIGESTS),
 })
 const seconds = () => Math.floor(Date.now() / 1000)
+// The router key outlives a record, so a new record may carry the same key ID.
+const same = (a?: KeyRecord, b?: KeyRecord) => JSON.stringify(a) === JSON.stringify(b)
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 async function stored(env: Env): Promise<KeyRecord | undefined> {
@@ -50,18 +52,20 @@ async function stored(env: Env): Promise<KeyRecord | undefined> {
 async function refresh(env: Env): Promise<KeyRecord> {
   const record = await attest(env.ROUTER_URL, pins(env))
   await env.RECORDS.put(RECORD, JSON.stringify(record), { expiration: record.expiresAt })
+  console.log(`attested: key ${record.keyId}, route ${record.routeDigests[0]}, router ${record.routerDigests[0] || "unstamped"}`)
   return record
 }
 
 /**
  * A record other than `stale`: one another Worker stored, or a fresh one.
- * KV has no compare-and-swap, so the lease only makes concurrent attestation
- * rare; a Worker that sees a lease waits for the record its holder writes.
+ * A Worker that sees a lease waits up to 5 s for the record its holder
+ * writes, then attests itself. KV has no compare-and-swap and reads can be
+ * stale, so this narrows concurrent attestation but does not prevent it.
  */
 async function replace(env: Env, stale?: KeyRecord): Promise<KeyRecord> {
   for (let attempt = 0; ; attempt++) {
     const record = await stored(env)
-    if (record && record.keyId !== stale?.keyId) return record
+    if (record && !same(record, stale)) return record
     const lease = (await env.RECORDS.get(LEASE, "json")) as { until: number } | null
     if (!lease || lease.until < seconds() || attempt === 5) break
     await sleep(1000)
@@ -76,7 +80,7 @@ async function record(env: Env, stale?: KeyRecord): Promise<KeyRecord> {
   current ??= stored(env).then((r) => r ?? replace(env))
   const pending = current
   const found = await pending.catch(() => undefined)
-  if (found && found.keyId !== stale?.keyId) return found
+  if (found && !same(found, stale)) return found
   if (current === pending) current = replace(env, stale)
   return current
 }
@@ -110,6 +114,7 @@ export default {
       return await forward(used)
     } catch (first) {
       if (!used || !notRun(first)) return failed(first)
+      console.log(`replacing key ${used.keyId}: ${first}`)
       try {
         return await forward(await record(env, used))
       } catch (second) {
