@@ -1,6 +1,6 @@
 # Cloudflare Worker example
 
-[`worker.ts`](worker.ts) forwards every request it receives, such as `POST /v1/chat/completions`, to a C8s router through the attested tunnel. Responses stream back as the router sends them.
+[`worker.ts`](worker.ts) forwards every request it receives, such as `POST /v1/chat/completions`, to a [Confidential Kubernetes](https://github.com/confidential-dot-ai/confidential-kubernetes) router through the attested tunnel. Responses stream back as the router sends them.
 
 - A Cron Trigger runs `attest` every 10 minutes when the key record in KV is missing or expires within 20 minutes, and writes the new record to KV.
 - The fetch handler reads the record from KV and seals each request to it with `send`. When no record is stored, it attests on demand.
@@ -13,7 +13,7 @@ The Worker does not authenticate its callers. Anyone who can reach it can send r
 ## Requirements
 
 - Workers Paid. An `attest` took 7-53 ms of CPU and a streamed chat completion 15-47 ms in our tests, more than the Free plan's 10 ms.
-- A router on c8s v0.143.0 or later, with a front door that serves a certificate from a public CA (mode `acme` or `webpki`). A Worker's `fetch()` answers 526 for a `ta`-mode front door.
+- A router on Confidential Kubernetes v0.143.0 or later, with a front door that serves a certificate from a public CA (mode `acme` or `webpki`). A Worker's `fetch()` answers 526 for a `ta`-mode front door.
 
 ## Configure
 
