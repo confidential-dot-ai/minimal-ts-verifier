@@ -55,6 +55,7 @@ test("c8s.ts in the Workers runtime", async (t) => {
   const input = {
     handshake: json("attest_pq_handshake_vectors.json"),
     tunnel,
+    routerKey: json("router_key_vectors.json"),
     quote: data("quote.bin").toString("base64"),
     mrtd: "9309eaae9c151e766de0f97b1d1aaeb76b8c8c366080803943fb566521c8f0cf00a142d8b7b0683ed1d42c5a27198ba1",
     pcs: json("pcs.json"),
@@ -70,8 +71,8 @@ test("c8s.ts in the Workers runtime", async (t) => {
   assert.ok(response, "wrangler dev did not start")
   assert.equal(response.status, 200, await response.clone().text())
   const results = (await response.json()) as Record<string, string>
-  assert.ok(Object.keys(results).length >= 12)
-  const live = /Intel PCS|connect\(\) runs/
+  assert.ok(Object.keys(results).length >= 15)
+  const live = /Intel PCS|attest\(\) runs/
   for (const [name, result] of Object.entries(results)) {
     await t.test(name, { skip: live.test(name) && !process.env.LIVE_PCS && "set LIVE_PCS=1" }, () => assert.equal(result, "ok"))
   }

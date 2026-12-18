@@ -16,12 +16,12 @@ npm install --save-exact @noble/post-quantum@0.8.0 cborg@7.0.0 --before=2026-12-
 
 ## Use
 
-`connect` runs one attested handshake and returns a `fetch` for the tunnel:
+`attest` runs one attested handshake and returns the router's public key as a key record. `send` seals one request to that key:
 
 ```ts
-import { connect } from "./c8s.ts"
+import { attest, send } from "./c8s.ts"
 
-const tunnelFetch = await connect("https://ROUTER_HOST", {
+const record = await attest("https://ROUTER_HOST", {
   meshCaPem: MESH_CA_PEM,
   mrtd: MRTD,
   rtmr1: RTMR1,
@@ -29,59 +29,75 @@ const tunnelFetch = await connect("https://ROUTER_HOST", {
   routeDigest: ROUTE_DIGEST,
 })
 
-const response = await tunnelFetch("/v1/models", { headers: { authorization: "Bearer TOKEN" } })
+const response = await send("https://ROUTER_HOST", record, "/v1/models", { headers: { authorization: "Bearer TOKEN" } })
 console.log(response.status, await response.text())
 ```
 
 The placeholders:
 
-- `ROUTER_HOST`: the public host of the cluster's router.
+- `ROUTER_HOST`: the public host of the cluster's router. The router must run c8s v0.143.0 or later.
 - `MESH_CA_PEM`: the cluster's mesh CA certificate.
 - `MRTD`, `RTMR1`, `RTMR2`: the node image's measurements from its build manifest, 96 lowercase hex characters each.
 - `ROUTE_DIGEST`: the SHA-256 of the route manifest, as `c8s routes digest` prints it.
 
-`tunnelFetch(path, { method, headers, body })` returns a standard `Response` whose body streams as the router sends it. The router routes by the sealed `host` header, which defaults to the host of the base URL.
+To also pin the allowlist the router's mesh leaf is stamped with, add `allowlistDigest` to the pins.
 
-Call `connect` again when a request fails with HTTP 401, with a `TunnelRefusal` of code `route_digest_changed` or `router_digest_changed`, or when the session reaches the age the router allows.
+`send(baseUrl, record, path, { method, headers, body })` returns a standard `Response` whose body streams as the router sends it. The router routes by the sealed `host` header, which defaults to the host of the base URL.
 
-## What `connect` checks
+## Store the key record
 
-`connect` throws before any request leaves unless all of these hold:
+The key record is plain JSON in the format c8s-verify-js reads: the key ID, the X-Wing public key, the route and router digests it was verified under, and an expiry one hour after the handshake. Every `send` encapsulates a fresh secret to the public key, so the client holds no shared secret and many clients or Worker isolates can use one record.
+
+The record needs integrity, not secrecy. Whoever can replace the record can read and answer the requests sealed with it, so store it where only your verifier writes.
+
+Call `attest` again when:
+
+- `send` throws `key record expired`.
+- `send` throws `tunnel: unsealed HTTP 401`: the router no longer holds the key.
+- `send` throws a `TunnelRefusal` of code `route_digest_changed` or `router_digest_changed`.
+
+## What `attest` checks
+
+`attest` throws unless all of these hold:
 
 - The bundle echoes the fresh nonce and X-Wing key, and names the pinned route digest.
 - The router's mesh leaf is signed by the pinned mesh CA and is valid now.
 - The leaf's key signs the handshake transcript.
+- The leaf's key signs the router key statement, which binds the key ID and the public key to the transcript.
 - The TDX quote is signed by an Intel-certified quoting enclave: PCK chain up to the Intel SGX root, QE report signature, QE identity, and the PCK and root CRLs.
 - The platform, TDX module and QE each have TCB status `UpToDate` in Intel's current TCB info.
 - The TD does not run with the debug attribute.
-- The quote's report data is the transcript hash, which binds the key exchange to this TD.
+- The quote's report data is the transcript hash, which binds the handshake to this TD.
 - MRTD, RTMR[1] and RTMR[2] are the pinned ones.
+- With `allowlistDigest` set, the leaf's matched-workload stamp names that allowlist.
+
+Every sealed request names the record's route and router digests. The router refuses the request when its own digests differ.
 
 ## Run in a Cloudflare Worker
 
 `c8s.ts` runs unchanged in a Worker. Two things differ from Node:
 
 - The router must serve a certificate from a public CA (front-door mode `acme` or `webpki`). A Worker's `fetch()` answers 526 for a certificate the Trust Authority issues (mode `ta`).
-- A handshake costs CPU time for the X-Wing key exchange in JavaScript, so keep the function `connect` returns in module scope and reuse it across requests.
+- Isolates share no memory, so store the key record in Workers KV or a Durable Object and run `attest` only when the stored record is missing or expired.
 
 ## Collateral
 
-The verifier fetches Intel's collateral from Intel PCS on every `connect`. Intel PCS sends no CORS headers, so in a browser pass `{ fetch }` as the third argument to serve those four URLs from your own cache.
+The verifier fetches Intel's collateral from Intel PCS on every `attest`. Intel PCS sends no CORS headers, so in a browser pass `{ fetch }` as the third argument to serve those four URLs from your own cache.
 
 ## What it leaves out
 
 Compared with `c8s verify` and c8s-verify-js, this file does not check:
 
 - RTMR[3], the operator key seed and the measured policy history.
-- The matched-workload stamp on the mesh leaf and the allowlist it names.
+- The content of the allowlist the mesh leaf is stamped with: it can pin the allowlist digest only.
 - Init data (MRCONFIGID) and the CC event log.
 - Operator-signed route manifests: it pins one digest, so a route change needs a new pin.
 
-It does not support SEV-SNP, v5 quotes, a TCB status other than `UpToDate`, following sessions, the router key or shared sessions.
+It does not support SEV-SNP, v5 quotes, a TCB status other than `UpToDate`, sessions, following sessions or shared sessions.
 
 ## Test
 
-The tests reproduce the c8s golden vectors for the handshake, the sealed requests and the sealed responses byte for byte, and verify recorded TDX quotes against recorded Intel collateral:
+The tests reproduce the c8s golden vectors for the handshake, the router key, the sealed requests and the sealed responses byte for byte, and verify recorded TDX quotes against recorded Intel collateral:
 
 ```sh
 npm ci
