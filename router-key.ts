@@ -373,16 +373,16 @@ export async function attest(baseUrl: string, pins: Pins, options: AttestOptions
   ensure(validNow(leaf) && validNow(ca), "certificate is not valid now")
   const leafHash = await sha("SHA-256", leaf.der)
   ensure(proof.algorithm === "ecdsa-sha384" && proof.leaf_sha256 === toBase64Url(leafHash), "identity proof names other certificates")
-  const handshake = [clientKey, ciphertext, sessionId, nonce, fromHex(routeDigest)]
-  const transcript = await transcriptHash(utf8("c8s-verify/v1"), utf8(bundle.front_door_mode), caHashes[caIndex], leafHash, ...handshake)
-  ensure(await verifyEcdsa(leaf.spki, "SHA-384", fromBase64(proof.signature), transcript), "identity proof signature is invalid")
-
-  // The same leaf key signs the router key for this transcript.
   const routerKey = bundle.router_key
   ensure(routerKey, "bundle has no router_key: the router is older than c8s v0.143.0")
   const keyId = fromBase64(routerKey.key_id)
   const routerEk = fromBase64(routerKey.xwing_ek)
   ensure(keyId.length === 16 && routerEk.length === 1216, "bad router key sizes")
+  const handshake = [clientKey, ciphertext, sessionId, nonce, fromHex(routeDigest), utf8("c8s/router-key-commit/v1"), keyId, routerEk]
+  const transcript = await transcriptHash(utf8("c8s-verify/v1"), utf8(bundle.front_door_mode), caHashes[caIndex], leafHash, ...handshake)
+  ensure(await verifyEcdsa(leaf.spki, "SHA-384", fromBase64(proof.signature), transcript), "identity proof signature is invalid")
+
+  // The same leaf key signs the router key for this transcript.
   const statement = await transcriptHash(utf8("c8s/router-key/v1"), keyId, routerEk, transcript)
   ensure(await verifyEcdsa(leaf.spki, "SHA-384", fromBase64(routerKey.proof), statement), "router key proof is invalid")
   const allowlistDigest = routerDigest(leaf)
