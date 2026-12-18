@@ -94,7 +94,7 @@ Every sealed request names the record's route and router digests. The router ref
 
 ## Run in a Cloudflare Worker
 
-`attestation.ts` runs unchanged in a Worker. Two things differ from Node:
+`attestation.ts` runs unchanged in a Worker. [`examples/cloudflare-worker`](examples/cloudflare-worker) is a complete Worker that keeps a key record in KV and forwards requests through the tunnel. Two things differ from Node:
 
 - The router must serve a certificate from a public CA (front-door mode `acme` or `webpki`). A Worker's `fetch()` answers 526 for a certificate the Trust Authority issues (mode `ta`).
 - Isolates share no memory, so store the key record in Workers KV or a Durable Object and run `attest` only when the stored record is missing or expired.
