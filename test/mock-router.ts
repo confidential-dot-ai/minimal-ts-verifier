@@ -67,9 +67,6 @@ export async function mockRouter(
       sessionId,
       b64(request.nonce),
       unhex(ROUTE_DIGEST),
-      utf8("c8s/router-key-commit/v1"),
-      keyId,
-      key.publicKey as Bytes,
     )
     const statement = await c8s.transcriptHash(utf8("c8s/router-key/v1"), keyId, key.publicKey as Bytes, transcript)
     const bundle = {
