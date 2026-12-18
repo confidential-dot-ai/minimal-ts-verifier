@@ -1,4 +1,4 @@
-// A Cloudflare Worker that forwards requests to a C8s router through the
+// A Cloudflare Worker that forwards requests to a Confidential Kubernetes router through the
 // attested tunnel. A Cron Trigger keeps a verified key record in KV; the fetch
 // handler seals each request to it and re-attests once when the router no
 // longer accepts the record.

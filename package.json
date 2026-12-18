@@ -1,7 +1,7 @@
 {
   "name": "minimal-ts-verifier",
   "version": "0.1.0",
-  "description": "Verify a C8s TDX router and send requests through its X-Wing tunnel, in two TypeScript files.",
+  "description": "Verify a Confidential Kubernetes TDX router and send requests through its X-Wing tunnel, in two TypeScript files.",
   "private": true,
   "type": "module",
   "exports": "./router-key.ts",
