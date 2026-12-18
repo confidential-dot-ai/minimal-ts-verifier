@@ -1,6 +1,6 @@
-// Minimal C8s client: attest a TDX router over attest-pq, take its router key,
+// Minimal Confidential Kubernetes client: attest a TDX router over attest-pq, take its router key,
 // and seal each request to that key with X-Wing through the tunnel. Wire
-// formats are c8s's: attest-pq v1, router-key v1 and `pkg/overenc` (tunnel v2).
+// formats are Confidential Kubernetes': attest-pq v1, router-key v1 and `pkg/overenc` (tunnel v2).
 import { ml_kem768_x25519 as xwing } from "@noble/post-quantum/hybrid.js"
 import { decode, encode } from "cborg"
 import { verifyTdxQuote } from "./attestation.ts"
@@ -74,7 +74,7 @@ function derTime({ tag, body }: Der): number {
   return Date.parse(full.replace(/(....)(..)(..)(..)(..)/, "$1-$2-$3T$4:$5:"))
 }
 
-/** Verify a DER ECDSA signature (X.509 and c8s proofs) under a P-256 or P-384 SubjectPublicKeyInfo. */
+/** Verify a DER ECDSA signature (X.509 and Confidential Kubernetes proofs) under a P-256 or P-384 SubjectPublicKeyInfo. */
 async function verifyEcdsa(spki: Bytes, hash: "SHA-256" | "SHA-384", signature: Bytes, data: Bytes): Promise<boolean> {
   const curve = derList(sequence(spki)[0].body)[1]
   const size = ({ "2a8648ce3d030107": 32, "2b81040022": 48 } as Record<string, number>)[toHex(curve?.body ?? [])]
@@ -139,7 +139,7 @@ export interface Image {
 
 /** What `attest` accepts. A list allows any one of its values, as during a blue/green rollout. */
 export interface Pins {
-  /** The cluster's mesh CA certificates, PEM. Without it any genuine C8s router passes. */
+  /** The cluster's mesh CA certificates, PEM. Without it any genuine Confidential Kubernetes router passes. */
   meshCaPem: string | string[]
   /** The node images the router may run. Not pinned when absent: the quote is still verified. */
   images?: Image[]
@@ -359,7 +359,7 @@ export async function attest(baseUrl: string, pins: Pins, options: AttestOptions
   ensure(ciphertext.length === 1120 && sessionId.length === 16, "bad key exchange sizes")
 
   // The mesh leaf must be issued by the pinned CA the proof names, and sign this transcript.
-  // Both get 5 minutes of NotBefore skew, as c8s `certutil.CheckValidity` allows.
+  // Both get 5 minutes of NotBefore skew, as Confidential Kubernetes' `certutil.CheckValidity` allows.
   const proof = bundle.identity_proof
   const caDers = [pins.meshCaPem].flat().flatMap(pemBlocks)
   const caHashes = await Promise.all(caDers.map((der) => sha("SHA-256", der)))

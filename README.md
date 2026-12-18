@@ -1,6 +1,6 @@
 # minimal-ts-verifier
 
-Two TypeScript files that verify a C8s router runs in an Intel TDX TEE and then send requests through its over-encrypted tunnel. [`router-key.ts`](router-key.ts) runs the attest-pq handshake, verifies the router key and seals requests; it is the module you import. [`attestation.ts`](attestation.ts) verifies the Intel TDX quote with Intel's collateral. Together they are a small alternative to the full c8s-verify-js library for a client with fixed pins.
+Two TypeScript files that verify a [Confidential Kubernetes](https://github.com/confidential-dot-ai/confidential-kubernetes) router runs in an Intel TDX TEE and then send requests through its over-encrypted tunnel. [`router-key.ts`](router-key.ts) runs the attest-pq handshake, verifies the router key and seals requests; it is the module you import. [`attestation.ts`](attestation.ts) verifies the Intel TDX quote with Intel's collateral. Together they are a small alternative to the full c8s-verify-js library for a client with fixed pins.
 
 The files have two dependencies: `@noble/post-quantum` for the X-Wing key exchange and `cborg` for the tunnel's CBOR envelopes. Hashing, HKDF, AES-GCM and ECDSA use WebCrypto. There is no WASM and no native code.
 
@@ -33,12 +33,12 @@ console.log(response.status, await response.text())
 
 The placeholders:
 
-- `ROUTER_HOST`: the public host of the cluster's router. The router must run c8s vX.Y.Z or later.
+- `ROUTER_HOST`: the public host of the cluster's router. The router must run the first Confidential Kubernetes release after v0.143.0, the one with [confidential-kubernetes#2335](https://github.com/confidential-dot-ai/confidential-kubernetes/pull/2335), or later.
 - `MESH_CA_PEM`: the cluster's mesh CA certificate.
 - `MRTD`, `RTMR1`, `RTMR2`: the node image's measurements from its build manifest, 96 lowercase hex characters each.
 - `ROUTE_DIGEST`: the SHA-256 of the route manifest, as `c8s routes digest` prints it.
 
-Only `meshCaPem` is required. It is the cluster's identity: without it, any genuine C8s router would pass. The other pins are optional:
+Only `meshCaPem` is required. It is the cluster's identity: without it, any genuine Confidential Kubernetes router would pass. The other pins are optional:
 
 - Without `images`, the quote is still fully verified (Intel chain, CRLs, collateral, TCB status, non-debug TD), but the node image is not pinned.
 - Without `routeDigest`, the record carries the route digest the router attests. The quote binds it, so the router cannot swap it, but the route manifest's content is not checked.
@@ -116,7 +116,7 @@ It does not support SEV-SNP, v5 quotes, a TCB status other than `UpToDate`, sess
 
 ## Test
 
-The tests reproduce the c8s golden vectors for the handshake, the router key, the sealed requests and the sealed responses byte for byte, and verify recorded TDX quotes against recorded Intel collateral:
+The tests reproduce the Confidential Kubernetes golden vectors for the handshake, the router key, the sealed requests and the sealed responses byte for byte, and verify recorded TDX quotes against recorded Intel collateral:
 
 ```sh
 npm ci --ignore-scripts
