@@ -66,7 +66,7 @@ const unwrap = (b: Bytes) => tlvs(b)[0].body
 
 const sigHash = (algorithm: Tlv): Hash => {
   const h = ({ "2a8648ce3d040302": "SHA-256", "2a8648ce3d040303": "SHA-384" } as Record<string, Hash>)[hex(unwrap(algorithm.body))]
-  must(h, "certificate is not ECDSA-signed")
+  must(h, "signature algorithm is not ECDSA with SHA-256 or SHA-384")
   return h
 }
 
