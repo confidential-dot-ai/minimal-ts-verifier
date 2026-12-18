@@ -23,6 +23,8 @@ interface Env {
   ROUTE_DIGESTS?: string
   /** Allowlist digests, separated by commas or spaces. Not checked when unset. */
   ALLOWLIST_DIGESTS?: string
+  /** When set, sent as `authorization: Bearer …` in place of the caller's. Anyone who can reach the Worker then uses this key. */
+  API_KEY?: string
 }
 
 const RECORD = "c8s:record"
@@ -100,6 +102,7 @@ export default {
     request.headers.forEach((value, name) => {
       if (!DROP.test(name)) headers[name] = value
     })
+    if (env.API_KEY) headers.authorization = `Bearer ${env.API_KEY}`
     const body = request.body ? new Uint8Array(await request.arrayBuffer()) : undefined
     const forward = (keyRecord: KeyRecord) => send(env.ROUTER_URL, keyRecord, url.pathname + url.search, { method: request.method, headers, body })
 

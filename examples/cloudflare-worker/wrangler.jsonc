@@ -1,4 +1,6 @@
 {
+  // Ready to run against the integration test router (Confidential Kubernetes v0.143.0). The URL and every pin
+  // below belong to this test endpoint and will change for production.
   // No nodejs_compat: router-key.ts and attestation.ts run on Web APIs alone.
   "name": "c8s-attestation-check",
   "main": "worker.ts",
@@ -6,8 +8,11 @@
   "triggers": { "crons": ["*/10 * * * *"] },
   "kv_namespaces": [{ "binding": "RECORDS", "id": "REPLACE_WITH_KV_NAMESPACE_ID" }],
   "vars": {
-    "ROUTER_URL": "https://ROUTER_HOST"
-    // Optional: "ROUTER_HOST", "IMAGE_PINS", "ROUTE_DIGESTS", "ALLOWLIST_DIGESTS".
+    "ROUTER_URL": "https://router-tee-integration.confidential.ai",
+    "MESH_CA_PEM": "-----BEGIN CERTIFICATE-----\nMIIBqDCCAS+gAwIBAgIQCvR102s8B+d+YMzpECtRETAKBggqhkjOPQQDAzAWMRQw\nEgYDVQQDEwtjOHMgTWVzaCBDQTAeFw0yNjEyMTgyMDQ1MzJaFw0yNzEyMTgyMDQ1\nMzJaMBYxFDASBgNVBAMTC2M4cyBNZXNoIENBMHYwEAYHKoZIzj0CAQYFK4EEACID\nYgAEN7MNErcnanfnVhHfb1b8R1aky8TirrNmkBiSsWsdGZlZmd9kRF7BBvHGft7T\neK3KVicKr6glfMwvWLh0je9N/fIv2U398kJEHkMC6hrWvO9M876fuNWxf7B81R/D\ntIsto0IwQDAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4E\nFgQU1+VFurfvpumCiDMLUIbWecRhIg8wCgYIKoZIzj0EAwMDZwAwZAIwBuhnXgms\nzMs5G9YsbOrhuCmZYhFBjLZck71lffJARkVTYZ3dkJ8mauufYZhMB7+VAjAnsZDi\ncAIjXekiZmj1NoXF4C2JxO34Cv3dehkgCC+8x75HILZKCGjJTsNjcKE0aH4=\n-----END CERTIFICATE-----\n",
+    "IMAGE_PINS": "[{\"mrtd\": \"9309eaae9c151e766de0f97b1d1aaeb76b8c8c366080803943fb566521c8f0cf00a142d8b7b0683ed1d42c5a27198ba1\", \"rtmr1\": \"90a7b6836bb2d4be5fbb8e9bfb2dd9ce9de9add0a46527d8a78f508b105f81efa1d78c2cdbbaaf66dfbb34e10888fda5\", \"rtmr2\": \"7ec7c2730cc296a803120c3a01e4bfe1df66f825ea5f45d93e44029ecacfbf9a9635194b4730be13e02492a5732bf81b\"}]",
+    "ROUTE_DIGESTS": "7201aa9b21df7165eaf01670db5ee2d9e695ace53dcab23c0d03690747330e32",
+    "ALLOWLIST_DIGESTS": "f74dd940eee7b8d9f55b3534333bed69ecd438a28c4d7e6239e637391e1a9cb0"
   }
-  // MESH_CA_PEM is set with `wrangler secret put MESH_CA_PEM`.
+  // API_KEY is set with `wrangler secret put API_KEY`.
 }
