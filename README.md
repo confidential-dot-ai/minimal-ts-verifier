@@ -2,14 +2,14 @@
 
 One TypeScript file, [`c8s.ts`](c8s.ts), that verifies a C8s router runs in an Intel TDX TEE and then sends requests through its over-encrypted tunnel. It is a small alternative to the full c8s-verify-js library for a client with fixed pins.
 
-The file has one dependency, `@noble/post-quantum`, for the X-Wing key exchange. Hashing, HKDF, AES-GCM and ECDSA use WebCrypto. There is no WASM and no native code.
+The file has two dependencies: `@noble/post-quantum` for the X-Wing key exchange and `cborg` for the tunnel's CBOR envelopes. Hashing, HKDF, AES-GCM and ECDSA use WebCrypto. There is no WASM and no native code.
 
 ## Install
 
-Copy `c8s.ts` into your project and install the dependency. The `--before` date keeps npm from resolving a release newer than the ones this file was tested with:
+Copy `c8s.ts` into your project and install the dependencies. The `--before` date keeps npm from resolving a release newer than the ones this file was tested with:
 
 ```sh
-npm install --save-exact @noble/post-quantum@0.8.0 --before=2026-12-11
+npm install --save-exact @noble/post-quantum@0.8.0 cborg@7.0.0 --before=2026-12-11
 ```
 
 `package.json` in this repository also pins the transitive `@noble/curves` and `@noble/hashes` with `overrides`.
@@ -72,7 +72,7 @@ It does not support SEV-SNP, v5 quotes, a TCB status other than `UpToDate`, foll
 
 ## Test
 
-The tests reproduce the c8s golden vectors for the handshake and the tunnel record layer byte for byte, and verify recorded TDX quotes against recorded Intel collateral:
+The tests reproduce the c8s golden vectors for the handshake, the sealed requests and the sealed responses byte for byte, and verify recorded TDX quotes against recorded Intel collateral:
 
 ```sh
 npm ci
