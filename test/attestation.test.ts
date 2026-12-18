@@ -213,7 +213,11 @@ const base = "https://router.example"
 
 test("attest", async (t) => {
   const b64url = (b: Uint8Array) => Buffer.from(b).toString("base64url")
-  const pins = { meshCaPem: mesh.caPem, mrtd: "00".repeat(48), rtmr1: "00".repeat(48), rtmr2: "00".repeat(48), routeDigest: ROUTE_DIGEST }
+  const pins: c8s.Pins = {
+    meshCaPem: mesh.caPem,
+    images: [{ mrtd: "00".repeat(48), rtmr1: "00".repeat(48), rtmr2: "00".repeat(48) }],
+    routeDigest: ROUTE_DIGEST,
+  }
   const attest = async (change?: (bundle: any) => void, p: c8s.Pins = pins, now = Date.now()) =>
     c8s.attest(base, p, { fetch: (await mockRouter(mesh, data("quote.bin").toString("base64"), pcsFetch, change)).fetch, now })
 
@@ -228,10 +232,10 @@ test("attest", async (t) => {
   await t.test("rejects another route digest", () =>
     assert.rejects(
       attest((b) => (b.route_digest = "66".repeat(32))),
-      /route digest/,
+      /route digest is not a pinned one/,
     ),
   )
-  await t.test("rejects another mesh CA", () => assert.rejects(attest(undefined, { ...pins, meshCaPem: mesh.leafPem }), /issuer|signature/))
+  await t.test("rejects another mesh CA", () => assert.rejects(attest(undefined, { ...pins, meshCaPem: mesh.leafPem }), /mesh CA is not a pinned one/))
   await t.test("rejects a swapped ciphertext", () =>
     assert.rejects(
       attest((b) => (b.xwing_ct = b64url(xwing.encapsulate(xwing.keygen().publicKey).cipherText))),
@@ -324,4 +328,75 @@ test("send", async (t) => {
   })
   await t.test("refuses an expired record", () => assert.rejects(send("/a", {}, { ...router.record, expiresAt: Math.floor(Date.now() / 1000) }), /expired/))
   await t.test("refuses a malformed record", () => assert.rejects(send("/a", {}, { ...router.record, routerDigests: [] }), /malformed key record/))
+})
+
+test("attest with an injected quote verifier", async (t) => {
+  // The mock router quotes its transcript hash as is; the verifier reads report data straight from it.
+  const image = (n: string): c8s.Image => ({ mrtd: n.repeat(48), rtmr1: n.repeat(48), rtmr2: n.repeat(48) })
+  const quoted = image("aa")
+  const quotes: Uint8Array[] = []
+  const verifyQuote: c8s.VerifyQuote = async (quote) => {
+    quotes.push(quote)
+    return { reportData: hex(quote) + "00".repeat(16), mrtd: quoted.mrtd, rtmr: ["", quoted.rtmr1, quoted.rtmr2, ""] }
+  }
+  const attest = async (pins: c8s.Pins, options: c8s.AttestOptions = {}) => {
+    const router = await mockRouter(mesh, (transcript) => Buffer.from(transcript).toString("base64"), fetch)
+    return c8s.attest(base, pins, { fetch: router.fetch, verifyQuote, ...options })
+  }
+  const other = mintMesh()
+
+  await t.test("needs only the mesh CA, and records the attested route digest", async () => {
+    const record = await attest({ meshCaPem: mesh.caPem })
+    assert.deepEqual([record.routeDigests, record.routerDigests], [[ROUTE_DIGEST], [""]])
+    assert.equal(quotes.at(-1)?.length, 48)
+  })
+  await t.test("accepts any pinned mesh CA", async () => {
+    await attest({ meshCaPem: [other.caPem, mesh.caPem] })
+    await attest({ meshCaPem: other.caPem + mesh.caPem })
+    await assert.rejects(attest({ meshCaPem: [other.caPem] }), /mesh CA is not a pinned one/)
+  })
+  await t.test("accepts any pinned image", async () => {
+    await attest({ meshCaPem: mesh.caPem, images: [image("bb"), quoted] })
+    await assert.rejects(attest({ meshCaPem: mesh.caPem, images: [image("bb")] }), /not a pinned image's/)
+    await assert.rejects(attest({ meshCaPem: mesh.caPem, images: [] }), /not a pinned image's/)
+  })
+  await t.test("does not mix measurements of different images", () =>
+    assert.rejects(
+      attest({
+        meshCaPem: mesh.caPem,
+        images: [
+          { ...quoted, rtmr2: "bb".repeat(48) },
+          { ...image("bb"), rtmr2: quoted.rtmr2 },
+        ],
+      }),
+      /not a pinned image's/,
+    ),
+  )
+  await t.test("accepts any pinned route digest", async () => {
+    await attest({ meshCaPem: mesh.caPem, routeDigest: ["66".repeat(32), ROUTE_DIGEST] })
+    await assert.rejects(attest({ meshCaPem: mesh.caPem, routeDigest: ["66".repeat(32)] }), /route digest is not a pinned one/)
+  })
+  await t.test("accepts any pinned allowlist digest", async () => {
+    await attest({ meshCaPem: mesh.caPem, allowlistDigest: ["11".repeat(32), ""] })
+    await assert.rejects(attest({ meshCaPem: mesh.caPem, allowlistDigest: ["11".repeat(32)] }), /allowlist digest is not a pinned one/)
+  })
+  await t.test("still requires the quote to bind the handshake", () =>
+    assert.rejects(
+      attest({ meshCaPem: mesh.caPem }, { verifyQuote: async (q) => ({ ...(await verifyQuote(q)), reportData: "00".repeat(64) }) }),
+      /quote does not bind this handshake/,
+    ),
+  )
+  await t.test("fails when the verifier rejects the quote", () =>
+    assert.rejects(
+      attest(
+        { meshCaPem: mesh.caPem },
+        {
+          verifyQuote: async () => {
+            throw new Error("TCB is OutOfDate")
+          },
+        },
+      ),
+      /TCB is OutOfDate/,
+    ),
+  )
 })

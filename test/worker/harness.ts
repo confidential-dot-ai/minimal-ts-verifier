@@ -40,7 +40,7 @@ async function checks(input: any): Promise<Record<string, () => Promise<void>>> 
   const open = (body: ReadableStream<Uint8Array>) => c8s.openResponse(secret, sid, unhex(v.request_id_hex), v.timestamp, body)
   const stream = (body: string) => new Response(unhex(body)).body!
   const router = await mockRouter(mesh, input.quote, fetch)
-  const pins = { meshCaPem: mesh.caPem, mrtd: "00".repeat(48), rtmr1: "00".repeat(48), rtmr2: "00".repeat(48), routeDigest: ROUTE_DIGEST }
+  const pins = { meshCaPem: mesh.caPem, routeDigest: ROUTE_DIGEST }
   const base = "https://router.example"
 
   return {
@@ -144,7 +144,7 @@ async function checks(input: any): Promise<Record<string, () => Promise<void>>> 
     "attest() runs the handshake up to the quote binding": () =>
       rejects(() => c8s.attest(base, pins, { fetch: router.fetch }), /quote does not bind this handshake/),
     "attest() rejects another mesh CA": () =>
-      rejects(() => c8s.attest(base, { ...pins, meshCaPem: mesh.leafPem }, { fetch: router.fetch }), /issuer|signature/),
+      rejects(() => c8s.attest(base, { ...pins, meshCaPem: mesh.leafPem }, { fetch: router.fetch }), /mesh CA is not a pinned one/),
   }
 }
 
