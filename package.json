@@ -9,7 +9,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test test/c8s.test.ts",
+    "test": "node --test test/c8s.test.ts test/worker.test.ts",
     "typecheck": "tsc"
   },
   "dependencies": {
@@ -18,7 +18,8 @@
   },
   "devDependencies": {
     "@types/node": "26.6.12",
-    "typescript": "7.0.2"
+    "typescript": "7.0.2",
+    "wrangler": "4.173.1"
   },
   "overrides": {
     "@noble/curves": "2.5.0",

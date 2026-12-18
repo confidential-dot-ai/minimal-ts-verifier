@@ -57,6 +57,15 @@ Call `connect` again when a request fails with HTTP 401, with a `TunnelRefusal` 
 - The quote's report data is the transcript hash, which binds the key exchange to this TD.
 - MRTD, RTMR[1] and RTMR[2] are the pinned ones.
 
+## Run in a Cloudflare Worker
+
+`c8s.ts` runs unchanged in a Worker. Two things differ from Node:
+
+- The router must serve a certificate from a public CA (front-door mode `acme` or `webpki`). A Worker's `fetch()` answers 526 for a certificate the Trust Authority issues (mode `ta`).
+- A handshake costs CPU time for the X-Wing key exchange in JavaScript, so keep the function `connect` returns in module scope and reuse it across requests.
+
+## Collateral
+
 The verifier fetches Intel's collateral from Intel PCS on every `connect`. Intel PCS sends no CORS headers, so in a browser pass `{ fetch }` as the third argument to serve those four URLs from your own cache.
 
 ## What it leaves out
@@ -80,4 +89,6 @@ npm test
 npm run typecheck
 ```
 
-Set `LIVE_PCS=1` to run the handshake test against live Intel PCS. The tests need Node 24 or later and `openssl`.
+`test/worker.test.ts` runs the same checks inside `workerd`, the Cloudflare Workers runtime, through `wrangler dev` and without `nodejs_compat`.
+
+Set `LIVE_PCS=1` to also run the checks that fetch collateral from Intel PCS. The tests need Node 24 or later and `openssl`.

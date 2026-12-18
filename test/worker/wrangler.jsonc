@@ -1,0 +1,6 @@
+{
+  // No nodejs_compat: c8s.ts must run on Web APIs alone.
+  "name": "c8s-worker-check",
+  "main": "harness.ts",
+  "compatibility_date": "2026-12-01"
+}
