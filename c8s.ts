@@ -1,6 +1,8 @@
 // Minimal C8s client: verify a TDX router over attest-pq, then send requests
-// through its X-Wing over-encrypted tunnel. One dependency; the rest is WebCrypto.
+// through its X-Wing over-encrypted tunnel. X-Wing and CBOR are dependencies;
+// the rest is WebCrypto.
 import { ml_kem768_x25519 as xwing } from "@noble/post-quantum/hybrid.js"
+import { decode, encode } from "cborg"
 
 type Bytes = Uint8Array<ArrayBuffer>
 type Fetch = typeof fetch
@@ -304,60 +306,6 @@ export async function verifyTdxQuote(quote: Bytes, options: { fetch?: Fetch; now
   }
 }
 
-// ---- CBOR, the subset the tunnel envelopes use ----
-
-function cborHead(major: number, n: number): Bytes {
-  const m = major << 5
-  if (n < 24) return Uint8Array.of(m | n)
-  if (n < 0x100) return Uint8Array.of(m | 24, n)
-  if (n < 0x10000) return Uint8Array.of(m | 25, n >> 8, n)
-  return cat([m | 26], be(n, 4))
-}
-
-export function cborEncode(v: unknown): Bytes {
-  if (typeof v === "number") return cborHead(0, v)
-  if (typeof v === "string") return cat(cborHead(3, utf8(v).length), utf8(v))
-  if (v instanceof Uint8Array) return cat(cborHead(2, v.length), v)
-  if (Array.isArray(v)) return cat(cborHead(4, v.length), ...v.map(cborEncode))
-  const members = Object.entries(v as object)
-  return cat(cborHead(5, members.length), ...members.flatMap(([k, x]) => [cborEncode(k), cborEncode(x)]))
-}
-
-/** Decode one definite-length item; a map must have distinct text keys. */
-export function cborDecode(b: Bytes): unknown {
-  let o = 0
-  const take = (n: number) => {
-    must(o + n <= b.length, "truncated CBOR")
-    return b.subarray(o, (o += n))
-  }
-  const item = (): unknown => {
-    const [initial] = take(1)
-    const major = initial >> 5
-    const info = initial & 31
-    must(info <= 27, "unsupported CBOR length")
-    const n = info < 24 ? info : take(1 << (info - 24)).reduce((x, y) => x * 256 + y, 0)
-    if (major === 0) return n
-    if (major === 1) return -1 - n
-    if (major === 6) return { tag: n, value: item() }
-    if (major === 7) return info === 20 || info === 21 ? info === 21 : null
-    if (major === 2) return take(n).slice()
-    if (major === 3) return text(take(n))
-    must(n <= b.length, "truncated CBOR")
-    if (major === 4) return Array.from({ length: n }, item)
-    must(major === 5, "unsupported CBOR type")
-    const map = new Map<string, unknown>()
-    for (let i = 0; i < n; i++) {
-      const key = item()
-      must(typeof key === "string" && !map.has(key), "CBOR map key is repeated or not text")
-      map.set(key, item())
-    }
-    return map
-  }
-  const value = item()
-  must(o === b.length, "bytes after the CBOR item")
-  return value
-}
-
 // ---- Tunnel record layer v2 ----
 
 export const hkdfKey = (secret: Bytes) => subtle.importKey("raw", secret, "HKDF", false, ["deriveBits", "deriveKey"])
@@ -434,8 +382,10 @@ export async function openResponse(requestSecret: CryptoKey, sessionId: Bytes, r
   }
 
   const openHead = async () => {
-    const head = cborDecode(await frame())
-    must(head instanceof Map && Number.isInteger(head.get("status")), "malformed tunnel response head")
+    // A head is a definite-length map of distinct text keys.
+    const head = decode(await frame(), { useMaps: true, rejectDuplicateMapKeys: true, allowIndefinite: false })
+    must(head instanceof Map && [...head.keys()].every((k) => typeof k === "string"), "malformed tunnel response head")
+    must(Number.isInteger(head.get("status")), "malformed tunnel response status")
     const status = head.get("status") as number
     const headers = head.get("headers") ?? []
     if (head.has("error")) {
@@ -548,7 +498,7 @@ export async function connect(baseUrl: string, pins: Pins, options: { fetch?: Fe
     const headers = Object.entries(request.headers ?? {}).map(([name, value]) => [name.toLowerCase(), value])
     if (!headers.some(([name]) => name === "host")) headers.unshift(["host", new URL(baseUrl).host])
     const body = typeof request.body === "string" ? utf8(request.body) : request.body
-    const plaintext = cborEncode({ method: request.method ?? "GET", path, headers, ...(body?.length ? { body } : {}) })
+    const plaintext = encode({ method: request.method ?? "GET", path, headers, ...(body?.length ? { body } : {}) })
     const requestId = crypto.getRandomValues(new Uint8Array(16))
     const timestamp = Math.floor(Date.now() / 1000)
     const sealed = await fetcher(endpoint("tunnel"), {
