@@ -61,7 +61,7 @@ With `API_KEY` set, the Worker sends your key on every request, so anyone who ca
 
 ## Requirements
 
-- A router on Confidential Kubernetes v0.143.0 or later, with a front door that serves a certificate from a public CA (mode `acme` or `webpki`). A Worker's `fetch()` answers 526 for a `ta`-mode front door.
+- A router on the first Confidential Kubernetes release after v0.143.0 (with [confidential-kubernetes#2335](https://github.com/confidential-dot-ai/confidential-kubernetes/pull/2335)) or later, with a front door that serves a certificate from a public CA (mode `acme` or `webpki`). A Worker's `fetch()` answers 526 for a `ta`-mode front door.
 
 ## Configure
 
