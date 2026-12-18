@@ -1,0 +1,31 @@
+{
+  "name": "minimal-ts-verifier",
+  "version": "0.1.0",
+  "description": "Verify a C8s TDX router and send requests through its X-Wing tunnel, in two TypeScript files.",
+  "private": true,
+  "type": "module",
+  "exports": "./router-key.ts",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/attestation.test.ts test/worker.test.ts",
+    "typecheck": "tsc",
+    "lint": "biome ci --error-on-warnings .",
+    "format": "biome check --write ."
+  },
+  "dependencies": {
+    "@noble/post-quantum": "0.8.0",
+    "cborg": "7.0.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@types/node": "26.6.12",
+    "typescript": "7.0.2",
+    "wrangler": "4.173.1"
+  },
+  "overrides": {
+    "@noble/curves": "2.5.0",
+    "@noble/hashes": "2.5.0"
+  }
+}
