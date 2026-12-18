@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { ml_kem768_x25519 as xwing } from "@noble/post-quantum/hybrid.js"
-import * as c8s from "../attestation.ts"
+import * as c8s from "../router-key.ts"
 import { mockRouter, ROUTE_DIGEST } from "./mock-router.ts"
 
 const data = (name: string) => readFileSync(new URL(`./data/${name}`, import.meta.url))

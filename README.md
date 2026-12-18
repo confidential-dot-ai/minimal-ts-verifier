@@ -1,12 +1,12 @@
 # minimal-ts-verifier
 
-One TypeScript file, [`attestation.ts`](attestation.ts), that verifies a C8s router runs in an Intel TDX TEE and then sends requests through its over-encrypted tunnel. It is a small alternative to the full c8s-verify-js library for a client with fixed pins.
+Two TypeScript files that verify a C8s router runs in an Intel TDX TEE and then send requests through its over-encrypted tunnel. [`router-key.ts`](router-key.ts) runs the attest-pq handshake, verifies the router key and seals requests; it is the module you import. [`attestation.ts`](attestation.ts) verifies the Intel TDX quote with Intel's collateral. Together they are a small alternative to the full c8s-verify-js library for a client with fixed pins.
 
-The file has two dependencies: `@noble/post-quantum` for the X-Wing key exchange and `cborg` for the tunnel's CBOR envelopes. Hashing, HKDF, AES-GCM and ECDSA use WebCrypto. There is no WASM and no native code.
+The files have two dependencies: `@noble/post-quantum` for the X-Wing key exchange and `cborg` for the tunnel's CBOR envelopes. Hashing, HKDF, AES-GCM and ECDSA use WebCrypto. There is no WASM and no native code.
 
 ## Install
 
-Copy `attestation.ts` into your project and install the dependencies. The `--before` date keeps npm from resolving a release newer than the ones this file was tested with:
+Copy `router-key.ts` and `attestation.ts` into your project and install the dependencies. The `--before` date keeps npm from resolving a release newer than the ones these files were tested with:
 
 ```sh
 npm install --save-exact @noble/post-quantum@0.8.0 cborg@7.0.0 --before=2026-12-11
@@ -19,7 +19,7 @@ npm install --save-exact @noble/post-quantum@0.8.0 cborg@7.0.0 --before=2026-12-
 `attest` runs one attested handshake and returns the router's public key as a key record. `send` seals one request to that key:
 
 ```ts
-import { attest, send } from "./attestation.ts"
+import { attest, send } from "./router-key.ts"
 
 const record = await attest("https://ROUTER_HOST", {
   meshCaPem: MESH_CA_PEM,
@@ -72,7 +72,7 @@ The record needs integrity, not secrecy. Whoever can replace the record can read
 Call `attest` again when:
 
 - `send` throws `key record expired`.
-- `send` throws `tunnel: unsealed HTTP 401`: the router no longer holds the key.
+- `send` throws `tunnel: unsealed HTTP 401`: the router no longer holds the key. This answer is not sealed, so it does not prove the request did not run. Send a non-idempotent request again only if the new record has a different `keyId`.
 - `send` throws a `TunnelRefusal` of code `route_digest_changed` or `router_digest_changed`.
 
 ## What `attest` checks
@@ -94,7 +94,7 @@ Every sealed request names the record's route and router digests. The router ref
 
 ## Run in a Cloudflare Worker
 
-`attestation.ts` runs unchanged in a Worker. [`examples/cloudflare-worker`](examples/cloudflare-worker) is a complete Worker that keeps a key record in KV and forwards requests through the tunnel. Two things differ from Node:
+Both files run unchanged in a Worker. [`examples/cloudflare-worker`](examples/cloudflare-worker) is a complete Worker that keeps a key record in KV and forwards requests through the tunnel. Two things differ from Node:
 
 - The router must serve a certificate from a public CA (front-door mode `acme` or `webpki`). A Worker's `fetch()` answers 526 for a certificate the Trust Authority issues (mode `ta`).
 - Isolates share no memory, so store the key record in Workers KV or a Durable Object and run `attest` only when the stored record is missing or expired.
@@ -105,7 +105,7 @@ The verifier fetches Intel's collateral from Intel PCS on every `attest`. Intel 
 
 ## What it leaves out
 
-Compared with `c8s verify` and c8s-verify-js, this file does not check:
+Compared with `c8s verify` and c8s-verify-js, these files do not check:
 
 - RTMR[3], the operator key seed and the measured policy history.
 - The content of the allowlist the mesh leaf is stamped with: it can pin the allowlist digest only.

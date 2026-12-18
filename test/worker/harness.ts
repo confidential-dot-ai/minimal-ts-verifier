@@ -1,7 +1,7 @@
 // Runs attestation.ts inside the Workers runtime. The Node driver (../worker.test.ts)
 // posts the fixtures and reads back one verdict per check.
 import { ml_kem768_x25519 as xwing } from "@noble/post-quantum/hybrid.js"
-import * as c8s from "../../attestation.ts"
+import * as c8s from "../../router-key.ts"
 
 import { b64, hex, mockRouter, ROUTE_DIGEST, unhex } from "../mock-router.ts"
 

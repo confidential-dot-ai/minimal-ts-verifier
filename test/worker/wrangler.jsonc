@@ -1,5 +1,5 @@
 {
-  // No nodejs_compat: attestation.ts must run on Web APIs alone.
+  // No nodejs_compat: router-key.ts and attestation.ts must run on Web APIs alone.
   "name": "c8s-worker-check",
   "main": "harness.ts",
   "compatibility_date": "2026-12-01"
