@@ -1,0 +1,16 @@
+{
+  "name": "minimal-ts-verifier",
+  "version": "0.1.0",
+  "description": "Verify a C8s TDX router and send requests through its X-Wing tunnel, in one TypeScript file.",
+  "private": true,
+  "type": "module",
+  "exports": "./c8s.ts",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --test test/c8s.test.ts",
+    "typecheck": "tsc"
+  },
+  "dependencies": { "@noble/post-quantum": "0.8.0" },
+  "devDependencies": { "@types/node": "26.6.12", "typescript": "7.0.2" },
+  "overrides": { "@noble/curves": "2.5.0", "@noble/hashes": "2.5.0" }
+}
