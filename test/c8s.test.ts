@@ -6,6 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ml_kem768_x25519 as xwing } from "@noble/post-quantum/hybrid.js"
 import * as c8s from "../c8s.ts"
+import { ROUTE_DIGEST, mockRouter } from "./mock-router.ts"
 
 const data = (name: string) => readFileSync(new URL(`./data/${name}`, import.meta.url))
 const json = (name: string) => JSON.parse(data(name).toString())
@@ -30,18 +31,12 @@ test("handshake vector", async () => {
     await sha256(unhex(v.ca_der_hex)), await sha256(unhex(v.leaf_der_hex)),
     unhex(v.xwing_ek_hex), unhex(v.xwing_ct_hex), unhex(v.session_id_hex), unhex(v.nonce_hex), unhex(v.route_digest_hex))
   assert.equal(hex(transcript), v.transcript_hash_hex)
-  const secrets = await c8s.sessionSecrets(shared as any, transcript)
-  assert.equal(hex(secrets.requestSecret), v.request_secret_hex)
-  assert.equal(hex(secrets.exporter), v.exporter_hex)
 })
 
 test("tunnel vectors", async (t) => {
   const v = json("tunnel_v2_vectors.json")
   const sid = unhex(v.session_id_hex)
-  const secrets = await c8s.sessionSecrets(unhex(v.shared_secret_hex), unhex(v.transcript_hash_hex))
-  assert.equal(hex(secrets.requestSecret), v.request_secret_hex)
-  assert.equal(hex(secrets.exporter), v.exporter_hex)
-  const secret = await c8s.hkdfKey(secrets.requestSecret)
+  const secret = await c8s.hkdfKey(unhex(v.request_secret_hex))
   const open = (body: string) => c8s.openResponse(secret, sid, unhex(v.request_id_hex), v.timestamp, stream(unhex(body)))
 
   await t.test("request", async () => {
@@ -141,55 +136,90 @@ test("TDX quote", async (t) => {
   })
 })
 
-// A router with a genuine mesh identity but another handshake's quote.
-test("connect", async (t) => {
-  // A throwaway mesh CA and router leaf, minted by openssl.
+test("router key vectors", async () => {
+  const v = json("router_key_vectors.json")
+  const keyId = unhex(v.key_id_hex)
+  const ciphertext = unhex(v.xwing_ct_hex)
+  const key = xwing.keygen(unhex(v.seed_hex))
+  assert.equal(hex(key.publicKey), v.xwing_ek_hex)
+  assert.equal(hex(xwing.decapsulate(ciphertext, key.secretKey)), v.shared_secret_hex)
+  const statement = await c8s.transcriptHash(new TextEncoder().encode("c8s/router-key/v1"), keyId, unhex(v.xwing_ek_hex), unhex(v.transcript_hash_hex))
+  assert.equal(hex(statement), v.key_statement_hex)
+
+  const raw = await c8s.keyRequestSecret(unhex(v.shared_secret_hex), keyId, ciphertext)
+  assert.equal(hex(raw), v.request_secret_hex)
+  const secret = await c8s.hkdfKey(raw)
+  const sealed = await c8s.sealRequest(secret, keyId, unhex(v.request_plaintext_hex), unhex(v.request_id_hex), v.timestamp)
+  assert.equal(v.xwing_ct_hex + hex(sealed), v.request_body_hex)
+  const response = await c8s.openResponse(secret, keyId, unhex(v.request_id_hex), v.timestamp, stream(unhex(v.response_body_hex)))
+  assert.equal(response.status, 200)
+  assert.equal(hex(new Uint8Array(await response.arrayBuffer())), v.body_plaintext_hex)
+})
+
+function mintMesh() {
   const dir = mkdtempSync(join(tmpdir(), "mesh-"))
   const at = (name: string) => join(dir, name)
-  const openssl = (...args: string[]) => execFileSync("openssl", args, { stdio: ["ignore", "pipe", "ignore"] }).toString()
+  const openssl = (...args: string[]) => execFileSync("openssl", args, { stdio: ["ignore", "pipe", "ignore"] })
   openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", at("ca.key"))
   openssl("req", "-x509", "-new", "-key", at("ca.key"), "-sha256", "-days", "30", "-subj", "/CN=test mesh CA", "-out", at("ca.pem"))
   openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", at("leaf.key"))
   openssl("req", "-new", "-key", at("leaf.key"), "-subj", "/CN=router", "-out", at("leaf.csr"))
   openssl("x509", "-req", "-in", at("leaf.csr"), "-CA", at("ca.pem"), "-CAkey", at("ca.key"), "-CAcreateserial", "-days", "7", "-sha256", "-out", at("leaf.pem"))
-  const caPem = readFileSync(at("ca.pem"), "utf8")
-  const leafPem = readFileSync(at("leaf.pem"), "utf8")
-  const der = (pem: string) => new Uint8Array(Buffer.from(pem.replace(/-----[^-]+-----|\s/g, ""), "base64"))
-  const leafKey = await crypto.subtle.importKey("pkcs8", der(readFileSync(at("leaf.key"), "utf8")), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"])
-  const route = "55".repeat(32)
-  const b64url = (b: Uint8Array) => Buffer.from(b).toString("base64url")
-  const sha256 = async (b: Uint8Array<ArrayBuffer>) => new Uint8Array(await crypto.subtle.digest("SHA-256", b))
-  const router = (change: (bundle: any) => void = () => {}): typeof fetch => async (input, init) => {
-    if (!String(input).endsWith("/.well-known/c8s/attest-pq")) return (process.env.LIVE_PCS ? fetch : recorded)(input)
-    const request = JSON.parse(init!.body as string)
-    const ek = Buffer.from(request.xwing_ek, "base64url")
-    const { cipherText } = xwing.encapsulate(ek)
-    const sessionId = crypto.getRandomValues(new Uint8Array(16))
-    const transcript = await c8s.transcriptHash(
-      new TextEncoder().encode("c8s-verify/v1"), new TextEncoder().encode("acme"), await sha256(der(caPem)), await sha256(der(leafPem)),
-      ek, cipherText as any, sessionId, Buffer.from(request.nonce, "base64url"), unhex(route))
-    const raw = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-384" }, leafKey, transcript))
-    const int = (b: Uint8Array) => { const n = b[0] & 0x80 ? [0, ...b] : [...b]; return [2, n.length, ...n] }
-    const body = [...int(raw.slice(0, 32)), ...int(raw.slice(32))]
-    const bundle = {
-      version: "c8s/attest-pq/v1", platform: "tdx", generation: "", nonce: request.nonce,
-      evidence: { quote: Buffer.from(quote()).toString("base64") },
-      ta_cert_pem: leafPem + caPem, front_door_mode: "acme", xwing_ek: request.xwing_ek, xwing_ct: b64url(cipherText),
-      session_id: b64url(sessionId), route_digest: route,
-      identity_proof: { algorithm: "ecdsa-sha384", leaf_sha256: b64url(await sha256(der(leafPem))), mesh_ca_sha256: b64url(await sha256(der(caPem))), signature: b64url(new Uint8Array([0x30, body.length, ...body])) },
-    }
-    change(bundle)
-    return Response.json(bundle)
-  }
-  const pins = { meshCaPem: caPem, mrtd: "00".repeat(48), rtmr1: "00".repeat(48), rtmr2: "00".repeat(48), routeDigest: route }
-  const connect = (change?: (bundle: any) => void, p = pins, now = Date.now()) => c8s.connect("https://router.example", p, { fetch: router(change), now })
+  return { caPem: readFileSync(at("ca.pem"), "utf8"), leafPem: readFileSync(at("leaf.pem"), "utf8"), leafKeyPem: readFileSync(at("leaf.key"), "utf8") }
+}
+const mesh = mintMesh()
+const pcsFetch = process.env.LIVE_PCS ? fetch : recorded
+const base = "https://router.example"
 
-  // Everything up to the quote passes; the recorded PCS answers are stale today.
-  await t.test("reaches the quote", () => assert.rejects(connect(), process.env.LIVE_PCS ? /quote does not bind this handshake/ : /CRL is not current/))
-  await t.test("rejects another nonce", () => assert.rejects(connect((b) => (b.nonce = b64url(new Uint8Array(32)))), /echo/))
-  await t.test("rejects another route digest", () => assert.rejects(connect((b) => (b.route_digest = "66".repeat(32))), /route digest/))
-  await t.test("rejects another mesh CA", () => assert.rejects(connect(undefined, { ...pins, meshCaPem: leafPem }), /issuer|signature/))
-  await t.test("rejects a swapped ciphertext", () => assert.rejects(connect((b) => (b.xwing_ct = b64url(xwing.encapsulate(xwing.keygen().publicKey).cipherText))), /identity proof signature/))
-  await t.test("rejects another front-door mode", () => assert.rejects(connect((b) => (b.front_door_mode = "ta")), /identity proof signature/))
-  await t.test("rejects an expired leaf", () => assert.rejects(connect(undefined, pins, Date.now() + 8 * 86400_000), /not valid now/))
+test("attest", async (t) => {
+  const b64url = (b: Uint8Array) => Buffer.from(b).toString("base64url")
+  const pins = { meshCaPem: mesh.caPem, mrtd: "00".repeat(48), rtmr1: "00".repeat(48), rtmr2: "00".repeat(48), routeDigest: ROUTE_DIGEST }
+  const attest = async (change?: (bundle: any) => void, p: c8s.Pins = pins, now = Date.now()) =>
+    c8s.attest(base, p, { fetch: (await mockRouter(mesh, data("quote.bin").toString("base64"), pcsFetch, change)).fetch, now })
+
+  // Every check before the quote passes; the recorded PCS answers are stale today, and the quote is another handshake's.
+  await t.test("reaches the quote", () => assert.rejects(attest(), process.env.LIVE_PCS ? /quote does not bind this handshake/ : /CRL is not current/))
+  await t.test("rejects another nonce", () => assert.rejects(attest((b) => (b.nonce = b64url(new Uint8Array(32)))), /echo/))
+  await t.test("rejects another route digest", () => assert.rejects(attest((b) => (b.route_digest = "66".repeat(32))), /route digest/))
+  await t.test("rejects another mesh CA", () => assert.rejects(attest(undefined, { ...pins, meshCaPem: mesh.leafPem }), /issuer|signature/))
+  await t.test("rejects a swapped ciphertext", () => assert.rejects(attest((b) => (b.xwing_ct = b64url(xwing.encapsulate(xwing.keygen().publicKey).cipherText))), /identity proof signature/))
+  await t.test("rejects another front-door mode", () => assert.rejects(attest((b) => (b.front_door_mode = "ta")), /identity proof signature/))
+  await t.test("rejects an expired leaf", () => assert.rejects(attest(undefined, pins, Date.now() + 8 * 86400_000), /not valid now/))
+  await t.test("rejects a router without a router key", () => assert.rejects(attest((b) => delete b.router_key), /no router_key/))
+  await t.test("rejects a substituted router key", () => assert.rejects(attest((b) => (b.router_key.xwing_ek = b64url(xwing.keygen().publicKey))), /router key proof/))
+  await t.test("rejects a substituted key ID", () => assert.rejects(attest((b) => (b.router_key.key_id = b64url(new Uint8Array(16)))), /router key proof/))
+  await t.test("rejects a proof for another transcript", () => assert.rejects(attest((b) => (b.router_key.proof = b.identity_proof.signature)), /router key proof/))
+  await t.test("rejects an unstamped leaf when the allowlist is pinned", () => assert.rejects(attest(undefined, { ...pins, allowlistDigest: "11".repeat(32) }), /allowlist digest/))
+})
+
+test("send", async (t) => {
+  const router = await mockRouter(mesh, "", fetch)
+  const send = (path: string, request?: c8s.TunnelRequest, record = router.record) => c8s.send(base, record, path, request, { fetch: router.fetch })
+
+  await t.test("seals a request the router opens, and opens its answer", async () => {
+    const response = await send("/v1/chat", { method: "POST", headers: { Authorization: "Bearer token" }, body: "hello" })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get("content-type"), "application/json")
+    assert.deepEqual(await response.json(), {
+      method: "POST", path: "/v1/chat", headers: [["host", "router.example"], ["authorization", "Bearer token"]], body: "hello",
+      expect_route: [ROUTE_DIGEST], expect_router: [""],
+    })
+  })
+  await t.test("uses a fresh encapsulation for each request", async () => {
+    const bodies: string[] = []
+    const spy: typeof fetch = (target, init) => (bodies.push(hex((init!.body as Uint8Array).slice(0, 1120))), router.fetch(target, init))
+    await c8s.send(base, router.record, "/a", {}, { fetch: spy })
+    await c8s.send(base, router.record, "/a", {}, { fetch: spy })
+    assert.notEqual(bodies[0], bodies[1])
+  })
+  await t.test("raises a sealed refusal", () =>
+    assert.rejects(send("/refused"), (e: any) => e instanceof c8s.TunnelRefusal && e.status === 503 && e.code === "route_digest_changed" && hex(e.members.get("route_digest") as Uint8Array) === "66".repeat(32)))
+  await t.test("reports an unsealed answer", () => assert.rejects(send("/a", {}, { ...router.record, keyId: Buffer.alloc(16).toString("base64url") }), /unsealed HTTP 401/))
+  await t.test("sends the key ID as unpadded base64url whatever the record's encoding", async () => {
+    const padded = (s: string) => Buffer.from(s, "base64url").toString("base64")
+    const response = await send("/a", {}, { ...router.record, keyId: padded(router.record.keyId), xwingEk: padded(router.record.xwingEk) })
+    assert.equal(response.status, 200)
+  })
+  await t.test("refuses an expired record", () => assert.rejects(send("/a", {}, { ...router.record, expiresAt: Math.floor(Date.now() / 1000) }), /expired/))
+  await t.test("refuses a malformed record", () => assert.rejects(send("/a", {}, { ...router.record, routerDigests: [] }), /malformed key record/))
 })

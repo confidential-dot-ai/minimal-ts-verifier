@@ -1,6 +1,6 @@
-// Minimal C8s client: verify a TDX router over attest-pq, then send requests
-// through its X-Wing over-encrypted tunnel. X-Wing and CBOR are dependencies;
-// the rest is WebCrypto.
+// Minimal C8s client: verify a TDX router over attest-pq and get its router
+// key, then seal each request to that key with X-Wing. X-Wing and CBOR are
+// dependencies; the rest is WebCrypto.
 import { ml_kem768_x25519 as xwing } from "@noble/post-quantum/hybrid.js"
 import { decode, encode } from "cborg"
 
@@ -95,11 +95,11 @@ function cert(der: Bytes) {
 }
 type Cert = ReturnType<typeof cert>
 
-/** The value of the one extension with this OID. */
-function extension(c: Cert, oid: string): Bytes {
+/** The value of the extension with this OID, if the certificate carries it. */
+function extension(c: Cert, oid: string): Bytes | undefined {
   const found = c.extensions.filter((e) => hex(e[0].body) === oid)
-  must(found.length === 1, `certificate must carry extension ${oid} once`)
-  return found[0][found[0].length - 1].body
+  must(found.length <= 1, `certificate repeats extension ${oid}`)
+  return found[0]?.[found[0].length - 1].body
 }
 
 /**
@@ -196,7 +196,7 @@ async function signedJson(fetcher: Fetch, url: string, chainHeader: string, name
 
 function pckTcb(pck: Cert) {
   const entries = (b: Bytes) => new Map(tlvs(b).map((e) => tlvs(e.body)).map(([oid, value]) => [hex(oid.body), value.body]))
-  const sgx = entries(tlvs(extension(pck, OID_SGX))[0].body)
+  const sgx = entries(tlvs(extension(pck, OID_SGX) ?? utf8(""))[0]?.body ?? utf8(""))
   const tcb = entries(sgx.get(OID_SGX + "02") ?? utf8(""))
   const int = (oid: string) => {
     const v = tcb.get(OID_SGX + "02" + oid)
@@ -418,7 +418,7 @@ export async function openResponse(requestSecret: CryptoKey, sessionId: Bytes, r
   })
 }
 
-// ---- attest-pq ----
+// ---- attest-pq and the router key ----
 
 export interface Pins {
   /** The cluster's mesh CA certificate, PEM. */
@@ -429,6 +429,25 @@ export interface Pins {
   rtmr2: string
   /** SHA-256 of the route manifest, 64 hex characters (`c8s routes digest`). */
   routeDigest: string
+  /** SHA-256 of the allowlist the router's leaf must be stamped with, 64 hex characters. Not checked when absent. */
+  allowlistDigest?: string
+}
+
+/**
+ * A verified router key and the digests it was verified under, in the format
+ * c8s-verify-js reads. It holds no secret, but whoever can change it can read
+ * and answer the requests sealed with it: store it with integrity.
+ */
+export interface KeyRecord {
+  version: 1
+  /** Unpadded base64url. */
+  keyId: string
+  xwingEk: string
+  routeDigests: string[]
+  /** An empty string names a router leaf without an allowlist stamp. */
+  routerDigests: string[]
+  /** Whole Unix seconds. */
+  expiresAt: number
 }
 
 export interface TunnelRequest {
@@ -437,32 +456,43 @@ export interface TunnelRequest {
   body?: string | Bytes
 }
 
-/** The session secrets of a verified handshake; the golden vectors pin them. */
-export async function sessionSecrets(sharedSecret: Bytes, transcriptHash: Bytes) {
-  const derive = async (info: string): Promise<Bytes> =>
-    new Uint8Array(await subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: transcriptHash, info: utf8(info) }, await hkdfKey(sharedSecret), 256))
-  return { requestSecret: await derive("c8s-verify/v2/request"), exporter: await derive("c8s-verify/v1/exporter") }
-}
+const OID_MATCHED_WORKLOAD = "2b0601040184864a0105"
+const KEY_LIFETIME_SECONDS = 3600
 
-/** SHA-384 over the length-prefixed fields of the attest-pq transcript. */
+/** SHA-384 over length-prefixed fields: the attest-pq transcript and the router key statement. */
 export const transcriptHash = (...fields: Bytes[]) => digest("SHA-384", cat(...fields.flatMap((f) => [be(f.length, 4), f])))
 
+/** The request secret of one key request, from its own encapsulation. */
+export async function keyRequestSecret(sharedSecret: Bytes, keyId: Bytes, ciphertext: Bytes): Promise<Bytes> {
+  const params = { name: "HKDF", hash: "SHA-256", salt: cat(keyId, ciphertext), info: utf8("c8s-verify/v2/request-key") }
+  return new Uint8Array(await subtle.deriveBits(params, await hkdfKey(sharedSecret), 256))
+}
+
+/** The allowlist digest stamped on a verified mesh leaf, in hex; empty without a stamp. */
+function routerDigest(leaf: Cert): string {
+  const stamp = extension(leaf, OID_MATCHED_WORKLOAD)
+  if (!stamp) return ""
+  const [version, name, allowlistVersion, allowlistDigest, ...rest] = tlvs(tlvs(stamp)[0].body)
+  must(hex(version.raw) === "020101" && name.tag === 0x16 && allowlistVersion.tag === 0x16, "malformed matched-workload stamp")
+  must(allowlistDigest.tag === 0x04 && allowlistDigest.body.length === 32 && !rest.length, "malformed matched-workload stamp")
+  return hex(allowlistDigest.body)
+}
+
 /**
- * Attest the router at `baseUrl` against `pins` and open a strict session.
- * Returns a fetch for requests through the tunnel; `path` is in origin form.
- * After a 401 or a sealed digest refusal, call `connect` again.
+ * Attest the router at `baseUrl` against `pins` and return its router key.
+ * The record expires one hour after the handshake. Call `attest` again then,
+ * or once `send` fails with HTTP 401 or a digest refusal.
  */
-export async function connect(baseUrl: string, pins: Pins, options: { fetch?: Fetch; now?: number } = {}) {
+export async function attest(baseUrl: string, pins: Pins, options: { fetch?: Fetch; now?: number } = {}): Promise<KeyRecord> {
   const { fetch: fetcher = fetch, now = Date.now() } = options
-  const endpoint = (name: string) => new URL(`/.well-known/c8s/${name}`, baseUrl)
-  const keys = xwing.keygen()
-  const ek = keys.publicKey as Bytes
+  // The handshake still exchanges a session key; this client never uses that session.
+  const ek = xwing.keygen().publicKey as Bytes
   const nonce = crypto.getRandomValues(new Uint8Array(32))
 
-  const response = await fetcher(endpoint("attest-pq"), {
+  const response = await fetcher(new URL("/.well-known/c8s/attest-pq", baseUrl), {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ nonce: b64url(nonce), xwing_ek: b64url(ek) }),
+    body: JSON.stringify({ nonce: b64url(nonce), xwing_ek: b64url(ek), router_key: true }),
   })
   must(response.ok, `attest-pq: HTTP ${response.status}`)
   const bundle = await response.json()
@@ -485,30 +515,65 @@ export async function connect(baseUrl: string, pins: Pins, options: { fetch?: Fe
   const transcript = await transcriptHash(utf8("c8s-verify/v1"), utf8(bundle.front_door_mode), caHash, leafHash, ek, ciphertext, sessionId, nonce, unhex(pins.routeDigest))
   must(await verify(leaf.spki, "SHA-384", b64(proof.signature), transcript), "identity proof signature is invalid")
 
+  // The same leaf key signs the router key for this transcript.
+  must(bundle.router_key, "bundle has no router_key: the router is older than c8s v0.143.0")
+  const keyId = b64(bundle.router_key.key_id)
+  const routerEk = b64(bundle.router_key.xwing_ek)
+  must(keyId.length === 16 && routerEk.length === 1216, "bad router key sizes")
+  const statement = await transcriptHash(utf8("c8s/router-key/v1"), keyId, routerEk, transcript)
+  must(await verify(leaf.spki, "SHA-384", b64(bundle.router_key.proof), statement), "router key proof is invalid")
+  const allowlistDigest = routerDigest(leaf)
+  must(pins.allowlistDigest === undefined || pins.allowlistDigest === allowlistDigest, "router allowlist digest is not the pinned one")
+
   const td = await verifyTdxQuote(b64(bundle.evidence.quote), { fetch: fetcher, now })
   must(td.reportData === hex(transcript) + "00".repeat(16), "quote does not bind this handshake")
   must(td.mrtd === pins.mrtd && td.rtmr[1] === pins.rtmr1 && td.rtmr[2] === pins.rtmr2, "node image measurements are not the pinned ones")
 
-  const sharedSecret = xwing.decapsulate(ciphertext, keys.secretKey) as Bytes
-  const requestSecret = await hkdfKey((await sessionSecrets(sharedSecret, transcript)).requestSecret)
-  keys.secretKey.fill(0)
-  sharedSecret.fill(0)
-
-  return async function tunnelFetch(path: string, request: TunnelRequest = {}): Promise<Response> {
-    const headers = Object.entries(request.headers ?? {}).map(([name, value]) => [name.toLowerCase(), value])
-    if (!headers.some(([name]) => name === "host")) headers.unshift(["host", new URL(baseUrl).host])
-    const body = typeof request.body === "string" ? utf8(request.body) : request.body
-    const plaintext = encode({ method: request.method ?? "GET", path, headers, ...(body?.length ? { body } : {}) })
-    const requestId = crypto.getRandomValues(new Uint8Array(16))
-    const timestamp = Math.floor(Date.now() / 1000)
-    const sealed = await fetcher(endpoint("tunnel"), {
-      method: "POST",
-      headers: { "x-c8s-session": b64url(sessionId), "content-type": "application/octet-stream" },
-      body: await sealRequest(requestSecret, sessionId, plaintext, requestId, timestamp),
-    })
-    // Anything but a sealed 200 is unauthenticated: it says nothing about whether the request ran.
-    must(sealed.status === 200 && sealed.body && sealed.headers.get("content-type")?.startsWith("application/octet-stream"),
-      `tunnel: unsealed HTTP ${sealed.status}`)
-    return openResponse(requestSecret, sessionId, requestId, timestamp, sealed.body)
+  return {
+    version: 1,
+    keyId: b64url(keyId),
+    xwingEk: b64url(routerEk),
+    routeDigests: [pins.routeDigest],
+    routerDigests: [allowlistDigest],
+    expiresAt: Math.floor(now / 1000) + KEY_LIFETIME_SECONDS,
   }
+}
+
+/**
+ * Send one request through the tunnel at `baseUrl`, sealed to the router key
+ * of `record` with a fresh encapsulation. `path` is in origin form. The
+ * router routes it only under the digests the record names.
+ */
+export async function send(baseUrl: string, record: KeyRecord, path: string, request: TunnelRequest = {}, options: { fetch?: Fetch } = {}): Promise<Response> {
+  const fetcher = options.fetch ?? fetch
+  const timestamp = Math.floor(Date.now() / 1000)
+  const keyId = b64(record.keyId)
+  const ek = b64(record.xwingEk)
+  const digests = (list: string[], pattern: RegExp) => Array.isArray(list) && list.length >= 1 && list.length <= 8 && list.every((d) => pattern.test(d))
+  must(record.version === 1 && keyId.length === 16 && ek.length === 1216, "malformed key record")
+  must(digests(record.routeDigests, /^[0-9a-f]{64}$/) && digests(record.routerDigests, /^([0-9a-f]{64})?$/), "malformed key record digests")
+  must(timestamp < record.expiresAt, "key record expired")
+
+  const headers = Object.entries(request.headers ?? {}).map(([name, value]) => [name.toLowerCase(), value])
+  if (!headers.some(([name]) => name === "host")) headers.unshift(["host", new URL(baseUrl).host])
+  const body = typeof request.body === "string" ? utf8(request.body) : request.body
+  const plaintext = encode({
+    method: request.method ?? "GET", path, headers, ...(body?.length ? { body } : {}),
+    expect_route: record.routeDigests.map(unhex), expect_router: record.routerDigests.map(unhex),
+  })
+
+  const { cipherText, sharedSecret } = xwing.encapsulate(ek)
+  const ciphertext = cipherText as Bytes
+  const requestSecret = await hkdfKey(await keyRequestSecret(sharedSecret as Bytes, keyId, ciphertext))
+  sharedSecret.fill(0)
+  const requestId = crypto.getRandomValues(new Uint8Array(16))
+  const sealed = await fetcher(new URL("/.well-known/c8s/tunnel", baseUrl), {
+    method: "POST",
+    headers: { "x-c8s-session": b64url(keyId), "content-type": "application/octet-stream" },
+    body: cat(ciphertext, await sealRequest(requestSecret, keyId, plaintext, requestId, timestamp)),
+  })
+  // Anything but a sealed 200 is unauthenticated: it says nothing about whether the request ran.
+  must(sealed.status === 200 && sealed.body && sealed.headers.get("content-type")?.startsWith("application/octet-stream"),
+    `tunnel: unsealed HTTP ${sealed.status}`)
+  return openResponse(requestSecret, keyId, requestId, timestamp, sealed.body)
 }
