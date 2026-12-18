@@ -47,8 +47,17 @@ async function storedRecord(env: Env): Promise<KeyRecord | undefined> {
   return record && record.expiresAt > seconds() + 60 ? record : undefined
 }
 
+// After a failed attest, fail fast for a while: each attest costs a handshake and several Intel PCS requests.
+const ATTEST_BACKOFF_MS = 30_000
+let lastFailure: { at: number; error: unknown } | undefined
+
 async function attestAndStore(env: Env): Promise<KeyRecord> {
-  const record = await attest(env.ROUTER_URL, pins(env))
+  if (lastFailure && Date.now() - lastFailure.at < ATTEST_BACKOFF_MS) throw lastFailure.error
+  const record = await attest(env.ROUTER_URL, pins(env)).catch((error) => {
+    lastFailure = { at: Date.now(), error }
+    throw error
+  })
+  lastFailure = undefined
   console.log(`attested: key ${record.keyId}, route ${record.routeDigests[0]}, router ${record.routerDigests[0] || "unstamped"}`)
   // KV allows about one write per second to a key; a record that is not stored still serves this isolate.
   await env.RECORDS.put(RECORD, JSON.stringify(record), { expiration: record.expiresAt }).catch((e) => console.error(`storing the record: ${e}`))
