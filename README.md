@@ -75,6 +75,8 @@ Call `attest` again when:
 - `send` throws `tunnel: unsealed HTTP 401`: the router no longer holds the key. This answer is not sealed, so it does not prove the request did not run. Send a non-idempotent request again only if the new record has a different `keyId`.
 - `send` throws a `TunnelRefusal` of code `route_digest_changed` or `router_digest_changed`.
 
+Do not attest again for the other sealed refusals. `request_replayed` means the same sealed bytes reached the router twice. `request_expired` and `clock_skew` mean the client's clock is outside the router's window: on v0.143.0, requests stamped between 90 s behind and 60 s ahead of the router were accepted. Fix the clock instead; a `clock_skew` refusal carries the router's `time`.
+
 ## What `attest` checks
 
 `attest` throws unless all of these hold:

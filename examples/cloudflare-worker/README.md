@@ -14,6 +14,8 @@ The Worker does not authenticate its callers. Anyone who can reach it can send r
 
 [`wrangler.jsonc`](wrangler.jsonc) is filled in for the integration test router at `https://router-tee-integration.confidential.ai` (Confidential Kubernetes v0.143.0): its mesh CA, node image measurements (MRTD, RTMR[1], RTMR[2]), route digest and allowlist digest. These belong to this test endpoint and will change for production. You supply only your API key and a KV namespace. You need Node 24 or later, a Cloudflare account, and `npx wrangler login` done once.
 
+The steps assume this repository's layout: `worker.ts` imports `../../router-key.ts`, and `wrangler` comes from the repository's `package.json`. If you copied only `router-key.ts` and `attestation.ts` into your own project, fix that import path and install `wrangler` there.
+
 1. Install the dependencies, from the repository root:
 
    ```sh
@@ -21,47 +23,61 @@ The Worker does not authenticate its callers. Anyone who can reach it can send r
    cd examples/cloudflare-worker
    ```
 
-2. Create the KV namespace:
+2. Choose a Worker name and set it as `"name"` in `wrangler.jsonc`. A deploy replaces any Worker of that name in your account, so do not keep `c8s-attestation-check` if you already have one.
+
+3. Create the KV namespace. This writes its ID into `wrangler.jsonc` as the `RECORDS` binding the Worker reads:
 
    ```sh
-   npx wrangler kv namespace create c8s-attestation-records
+   npx wrangler kv namespace create c8s-attestation-records --binding RECORDS --update-config
    ```
 
-   Copy the `id` it prints into `wrangler.jsonc`, in place of `REPLACE_WITH_KV_NAMESPACE_ID`. If Wrangler offers to add the namespace to your configuration, answer no: it would add a second binding under another name.
-
-3. Store your API key. Paste it at the prompt:
-
-   ```sh
-   npx wrangler secret put API_KEY
-   ```
-
-4. Deploy. Wrangler prints the Worker's URL, `https://c8s-attestation-check.YOUR_SUBDOMAIN.workers.dev`:
+4. Deploy. Wrangler prints the Worker's URL, `https://YOUR_WORKER_NAME.YOUR_SUBDOMAIN.workers.dev`:
 
    ```sh
    npx wrangler deploy
    ```
 
-5. List the models:
+5. Store your API key. Paste it at the prompt. This deploys it to the Worker at once:
 
    ```sh
-   curl https://c8s-attestation-check.YOUR_SUBDOMAIN.workers.dev/v1/models
+   npx wrangler secret put API_KEY
    ```
 
-6. Stream a chat completion:
+6. List the models:
 
    ```sh
-   curl -N https://c8s-attestation-check.YOUR_SUBDOMAIN.workers.dev/v1/chat/completions \
+   curl https://YOUR_WORKER_NAME.YOUR_SUBDOMAIN.workers.dev/v1/models
+   ```
+
+7. Stream a chat completion:
+
+   ```sh
+   curl -N https://YOUR_WORKER_NAME.YOUR_SUBDOMAIN.workers.dev/v1/chat/completions \
      -H "content-type: application/json" \
      -d '{"model": "Qwen/Qwen3.5-0.8B", "stream": true, "messages": [{"role": "user", "content": "Count from 1 to 10."}]}'
    ```
 
 The first request attests, so it takes a second or two longer. `npx wrangler tail` shows attestation failures with their reason.
 
-With `API_KEY` set, the Worker sends your key on every request, so anyone who can reach its URL uses your key. Delete the Worker when you are done (`npx wrangler delete`), or put it behind Cloudflare Access.
+With `API_KEY` set, the Worker spends your key for anyone who can reach its URL, so it must authenticate its callers: put it behind Cloudflare Access, or check a shared token before forwarding. For a quick test, delete the Worker when you are done (`npx wrangler delete`).
 
 ## Requirements
 
 - A router on Confidential Kubernetes v0.143.0 or later, with a front door that serves a certificate from a public CA (mode `acme` or `webpki`). A Worker's `fetch()` answers 526 for a `ta`-mode front door.
+- CPU time, measured against the integration router: an `attest` takes 10-90 ms, sealing a request about 2.6 ms, and a streamed response about 0.25 ms per event, so a 4000-token stream takes about 1 s. For long outputs, raise `limits.cpu_ms` in `wrangler.jsonc`.
+
+## Operating it
+
+- Pins apply only when the Worker attests. After you change them, delete the stored record and redeploy, so that isolates drop the record they hold in memory. Otherwise the old record serves for up to an hour:
+
+  ```sh
+  npx wrangler kv key delete --binding RECORDS --remote c8s:record
+  npx wrangler deploy
+  ```
+
+- After an attestation fails, for example on a wrong pin or an unreachable router, each isolate answers with the same error for 30 seconds instead of attesting again on every request.
+- During a router restart, callers get 502 `tunnel_failed` with `unsealed HTTP 521` or `526` for up to about 75 seconds: first the router is down, then it serves a certificate Workers do not accept until its ACME certificate is issued. These are not retried, since an unsealed answer says nothing about whether the request ran. The first request after that gets 401, and the Worker re-attests under the new key and sends it again.
+- Statuses from the backend, such as 401 `invalid_api_key` or 429 `rate_limit_exceeded`, arrive sealed and pass through unchanged.
 
 ## Configure
 
