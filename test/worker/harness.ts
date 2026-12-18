@@ -3,13 +3,10 @@
 import { ml_kem768_x25519 as xwing } from "@noble/post-quantum/hybrid.js"
 import * as c8s from "../../c8s.ts"
 
+import { ROUTE_DIGEST, b64, hex, mockRouter, unhex } from "../mock-router.ts"
+
 type Bytes = Uint8Array<ArrayBuffer>
 const utf8 = (s: string): Bytes => new TextEncoder().encode(s)
-const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("")
-const unhex = (s: string): Bytes => Uint8Array.from(s.match(/../g) ?? [], (x) => parseInt(x, 16))
-const b64 = (s: string): Bytes => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))
-const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
-const der = (pem: string) => b64(pem.replace(/-----[^-]+-----|\s/g, ""))
 const sha256 = async (b: Bytes): Promise<Bytes> => new Uint8Array(await crypto.subtle.digest("SHA-256", b))
 
 function equal(got: unknown, want: unknown, what: string) {
@@ -35,49 +32,44 @@ const replay = (pcs: any): typeof fetch => async (input) => {
 }
 
 async function checks(input: any): Promise<Record<string, () => Promise<void>>> {
-  const { handshake: h, tunnel: v, mesh, origin } = input
+  const { handshake: h, tunnel: v, routerKey: k, mesh, origin } = input
   const sid = unhex(v.session_id_hex)
-  const secrets = await c8s.sessionSecrets(unhex(v.shared_secret_hex), unhex(v.transcript_hash_hex))
-  const secret = await c8s.hkdfKey(secrets.requestSecret)
+  const secret = await c8s.hkdfKey(unhex(v.request_secret_hex))
   const open = (body: ReadableStream<Uint8Array>) => c8s.openResponse(secret, sid, unhex(v.request_id_hex), v.timestamp, body)
   const stream = (body: string) => new Response(unhex(body)).body!
-  const transcript = async (mode: string, caDer: Bytes, leafDer: Bytes, ...rest: Bytes[]) =>
-    c8s.transcriptHash(utf8("c8s-verify/v1"), utf8(mode), await sha256(caDer), await sha256(leafDer), ...rest)
-
-  // A router with a genuine mesh identity that answers with another handshake's quote.
-  const route = "55".repeat(32)
-  const leafKey = await crypto.subtle.importKey("pkcs8", der(mesh.leafKeyPem), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"])
-  const router: typeof fetch = async (target, init) => {
-    if (!String(target).endsWith("/.well-known/c8s/attest-pq")) return fetch(target, init)
-    const request = JSON.parse(init!.body as string)
-    const ek = b64(request.xwing_ek)
-    const { cipherText } = xwing.encapsulate(ek)
-    const sessionId = crypto.getRandomValues(new Uint8Array(16))
-    const hash = await transcript("acme", der(mesh.caPem), der(mesh.leafPem), ek, cipherText as Bytes, sessionId, b64(request.nonce), unhex(route))
-    const raw = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-384" }, leafKey, hash))
-    const int = (b: Uint8Array) => (b[0] & 0x80 ? [2, b.length + 1, 0, ...b] : [2, b.length, ...b])
-    const body = [...int(raw.slice(0, 32)), ...int(raw.slice(32))]
-    return Response.json({
-      version: "c8s/attest-pq/v1", platform: "tdx", nonce: request.nonce, evidence: { quote: input.quote },
-      ta_cert_pem: mesh.leafPem + mesh.caPem, front_door_mode: "acme", xwing_ek: request.xwing_ek, xwing_ct: b64url(cipherText),
-      session_id: b64url(sessionId), route_digest: route,
-      identity_proof: { algorithm: "ecdsa-sha384", leaf_sha256: b64url(await sha256(der(mesh.leafPem))), mesh_ca_sha256: b64url(await sha256(der(mesh.caPem))), signature: b64url(Uint8Array.from([0x30, body.length, ...body])) },
-    })
-  }
-  const pins = { meshCaPem: mesh.caPem, mrtd: "00".repeat(48), rtmr1: "00".repeat(48), rtmr2: "00".repeat(48), routeDigest: route }
+  const router = await mockRouter(mesh, input.quote, fetch)
+  const pins = { meshCaPem: mesh.caPem, mrtd: "00".repeat(48), rtmr1: "00".repeat(48), rtmr2: "00".repeat(48), routeDigest: ROUTE_DIGEST }
+  const base = "https://router.example"
 
   return {
-    "X-Wing and key schedule reproduce the handshake vector": async () => {
+    "X-Wing and the transcript reproduce the handshake vector": async () => {
       const keys = xwing.keygen(unhex(h.xwing_seed_hex))
       equal(hex(keys.publicKey), h.xwing_ek_hex, "encapsulation key")
       const shared = xwing.decapsulate(unhex(h.xwing_ct_hex), keys.secretKey) as Bytes
       equal(hex(shared), h.shared_secret_hex, "shared secret")
-      const hash = await transcript(h.front_door_mode, unhex(h.ca_der_hex), unhex(h.leaf_der_hex), unhex(h.xwing_ek_hex), unhex(h.xwing_ct_hex), unhex(h.session_id_hex), unhex(h.nonce_hex), unhex(h.route_digest_hex))
+      const hash = await c8s.transcriptHash(utf8("c8s-verify/v1"), utf8(h.front_door_mode), await sha256(unhex(h.ca_der_hex)), await sha256(unhex(h.leaf_der_hex)), unhex(h.xwing_ek_hex), unhex(h.xwing_ct_hex), unhex(h.session_id_hex), unhex(h.nonce_hex), unhex(h.route_digest_hex))
       equal(hex(hash), h.transcript_hash_hex, "transcript hash")
-      const derived = await c8s.sessionSecrets(shared, hash)
-      equal(hex(derived.requestSecret), h.request_secret_hex, "request secret")
-      equal(hex(derived.exporter), h.exporter_hex, "exporter")
     },
+    "key request reproduces the router key vector": async () => {
+      const keyId = unhex(k.key_id_hex)
+      const key = xwing.keygen(unhex(k.seed_hex))
+      equal(hex(key.publicKey), k.xwing_ek_hex, "encapsulation key")
+      equal(hex(xwing.decapsulate(unhex(k.xwing_ct_hex), key.secretKey)), k.shared_secret_hex, "shared secret")
+      equal(hex(await c8s.transcriptHash(utf8("c8s/router-key/v1"), keyId, unhex(k.xwing_ek_hex), unhex(k.transcript_hash_hex))), k.key_statement_hex, "key statement")
+      const raw = await c8s.keyRequestSecret(unhex(k.shared_secret_hex), keyId, unhex(k.xwing_ct_hex))
+      equal(hex(raw), k.request_secret_hex, "request secret")
+      const keySecret = await c8s.hkdfKey(raw)
+      equal(k.xwing_ct_hex + hex(await c8s.sealRequest(keySecret, keyId, unhex(k.request_plaintext_hex), unhex(k.request_id_hex), k.timestamp)), k.request_body_hex, "request body")
+      const response = await c8s.openResponse(keySecret, keyId, unhex(k.request_id_hex), k.timestamp, stream(k.response_body_hex))
+      equal(hex(new Uint8Array(await response.arrayBuffer())), k.body_plaintext_hex, "response body")
+    },
+    "send() seals a request the router opens, and opens its answer": async () => {
+      const response = await c8s.send(base, router.record, "/v1/chat", { method: "POST", body: "hello" }, { fetch: router.fetch })
+      const echo: any = await response.json()
+      equal(`${response.status} ${echo.method} ${echo.path} ${echo.body} ${echo.expect_route[0]}`, `200 POST /v1/chat hello ${ROUTE_DIGEST}`, "echo")
+    },
+    "send() raises a sealed refusal": () =>
+      rejects(() => c8s.send(base, router.record, "/refused", {}, { fetch: router.fetch }), /refused: 503 route_digest_changed/),
     "sealed request reproduces the tunnel vector": async () => {
       const body = await c8s.sealRequest(secret, sid, unhex(v.request_plaintext_hex), unhex(v.request_id_hex), v.timestamp)
       equal(hex(body), v.request_body_hex, "request body")
@@ -126,10 +118,10 @@ async function checks(input: any): Promise<Record<string, () => Promise<void>>> 
       const td = await c8s.verifyTdxQuote(b64(input.quote))
       equal(td.mrtd, input.mrtd, "MRTD")
     },
-    "connect() runs the handshake up to the quote binding": () =>
-      rejects(() => c8s.connect("https://router.example", pins, { fetch: router }), /quote does not bind this handshake/),
-    "connect() rejects another mesh CA": () =>
-      rejects(() => c8s.connect("https://router.example", { ...pins, meshCaPem: mesh.leafPem }, { fetch: router }), /issuer|signature/),
+    "attest() runs the handshake up to the quote binding": () =>
+      rejects(() => c8s.attest(base, pins, { fetch: router.fetch }), /quote does not bind this handshake/),
+    "attest() rejects another mesh CA": () =>
+      rejects(() => c8s.attest(base, { ...pins, meshCaPem: mesh.leafPem }, { fetch: router.fetch }), /issuer|signature/),
   }
 }
 
