@@ -33,7 +33,7 @@ console.log(response.status, await response.text())
 
 The placeholders:
 
-- `ROUTER_HOST`: the public host of the cluster's router. The router must run the first Confidential Kubernetes release after v0.143.0, the one with [confidential-kubernetes#2335](https://github.com/confidential-dot-ai/confidential-kubernetes/pull/2335), or later.
+- `ROUTER_HOST`: the public host of the cluster's router. The router must run Confidential Kubernetes v0.143.0 or later.
 - `MESH_CA_PEM`: the cluster's mesh CA certificate.
 - `MRTD`, `RTMR1`, `RTMR2`: the node image's measurements from its build manifest, 96 lowercase hex characters each.
 - `ROUTE_DIGEST`: the SHA-256 of the route manifest, as `c8s routes digest` prints it.
@@ -86,7 +86,7 @@ Call `attest` again when:
 - The TDX quote is signed by an Intel-certified quoting enclave: PCK chain up to the Intel SGX root, QE report signature, QE identity, and the PCK and root CRLs.
 - The platform, TDX module and QE each have TCB status `UpToDate` in Intel's current TCB info.
 - The TD does not run with the debug attribute.
-- The quote's report data is the transcript hash, which binds the handshake and the router key to this TD.
+- The quote's report data is the transcript hash, which binds the handshake to this TD.
 - With `images` set, MRTD, RTMR[1] and RTMR[2] are those of one pinned image.
 - With `allowlistDigest` set, the leaf's matched-workload stamp names a pinned allowlist.
 
