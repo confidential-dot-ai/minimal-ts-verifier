@@ -1,6 +1,6 @@
 // Runs test/worker/harness.ts in workerd, the Cloudflare Workers runtime, and
 // requires every check to pass. Set LIVE_PCS=1 to include the Intel PCS check.
-import { test } from "node:test"
+
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
 import { mkdtempSync, readFileSync } from "node:fs"
@@ -8,6 +8,7 @@ import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 
 const data = (name: string) => readFileSync(new URL(`./data/${name}`, import.meta.url))
@@ -22,7 +23,22 @@ function mintMesh() {
   openssl("req", "-x509", "-new", "-key", at("ca.key"), "-sha256", "-days", "30", "-subj", "/CN=test mesh CA", "-out", at("ca.pem"))
   openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", at("leaf.key"))
   openssl("req", "-new", "-key", at("leaf.key"), "-subj", "/CN=router", "-out", at("leaf.csr"))
-  openssl("x509", "-req", "-in", at("leaf.csr"), "-CA", at("ca.pem"), "-CAkey", at("ca.key"), "-CAcreateserial", "-days", "7", "-sha256", "-out", at("leaf.pem"))
+  openssl(
+    "x509",
+    "-req",
+    "-in",
+    at("leaf.csr"),
+    "-CA",
+    at("ca.pem"),
+    "-CAkey",
+    at("ca.key"),
+    "-CAcreateserial",
+    "-days",
+    "7",
+    "-sha256",
+    "-out",
+    at("leaf.pem"),
+  )
   return { caPem: readFileSync(at("ca.pem"), "utf8"), leafPem: readFileSync(at("leaf.pem"), "utf8"), leafKeyPem: readFileSync(at("leaf.key"), "utf8") }
 }
 
@@ -45,8 +61,11 @@ test("c8s.ts in the Workers runtime", async (t) => {
     response.end()
   })
   await new Promise<void>((listening) => origin.listen(0, "127.0.0.1", listening))
-  const wrangler = spawn("npx", ["wrangler", "dev", "--config", "test/worker/wrangler.jsonc", "--port", String(WORKER_PORT), "--ip", "127.0.0.1", "--show-interactive-dev-session=false"],
-    { stdio: "ignore", detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" } })
+  const wrangler = spawn(
+    "npx",
+    ["wrangler", "dev", "--config", "test/worker/wrangler.jsonc", "--port", String(WORKER_PORT), "--ip", "127.0.0.1", "--show-interactive-dev-session=false"],
+    { stdio: "ignore", detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" } },
+  )
   t.after(() => {
     origin.close()
     process.kill(-wrangler.pid!, "SIGTERM")
