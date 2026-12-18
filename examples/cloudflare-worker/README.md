@@ -12,7 +12,6 @@ The Worker does not authenticate its callers. Anyone who can reach it can send r
 
 ## Requirements
 
-- Workers Paid. An `attest` took 7-53 ms of CPU and a streamed chat completion 15-47 ms in our tests, more than the Free plan's 10 ms.
 - A router on the first Confidential Kubernetes release after v0.143.0 (with [confidential-kubernetes#2335](https://github.com/confidential-dot-ai/confidential-kubernetes/pull/2335)) or later, with a front door that serves a certificate from a public CA (mode `acme` or `webpki`). A Worker's `fetch()` answers 526 for a `ta`-mode front door.
 
 ## Configure
