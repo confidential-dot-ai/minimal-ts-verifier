@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+# Golden vectors shared with c8s: every key in them is a published test value.
+[[allowlists]]
+paths = ['''^test/data/''']

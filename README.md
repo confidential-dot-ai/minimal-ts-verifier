@@ -100,11 +100,14 @@ It does not support SEV-SNP, v5 quotes, a TCB status other than `UpToDate`, sess
 The tests reproduce the c8s golden vectors for the handshake, the router key, the sealed requests and the sealed responses byte for byte, and verify recorded TDX quotes against recorded Intel collateral:
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 npm test
 npm run typecheck
+npm run lint
 ```
 
 `test/worker.test.ts` runs the same checks inside `workerd`, the Cloudflare Workers runtime, through `wrangler dev` and without `nodejs_compat`.
 
 Set `LIVE_PCS=1` to also run the checks that fetch collateral from Intel PCS. The tests need Node 24 or later and `openssl`.
+
+`npm run lint` checks lint rules and formatting with Biome, and `npm run format` applies the fixes. CI runs the same commands on Node 24 and 26.
