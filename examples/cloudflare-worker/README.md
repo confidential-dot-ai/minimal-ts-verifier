@@ -10,9 +10,9 @@
 
 The Worker does not authenticate its callers. Anyone who can reach it can send requests to the router: with their own credentials, or with yours when `API_KEY` is set. Put it behind Cloudflare Access or your own check.
 
-## Quick start: the candidate endpoint
+## Quick start: api.confidential.ai
 
-[`wrangler.jsonc`](wrangler.jsonc) is filled in for the candidate endpoint at `https://api.candidate.confidential.ai` (Confidential Kubernetes v0.144.0) and pins only its mesh CA, which is required: the router's mesh leaf must chain to it. The other pins are left out because they change on upgrades: node image measurements on every Confidential Kubernetes release, the route and allowlist digests on every route or policy update. The quote is still fully verified and binds the route digest the router attests, but this example does not read the operator-signed Trust Authority log, so it does not check the node image, the route manifest or the allowlist. To pin them, set `IMAGE_PINS`, `ROUTE_DIGESTS` and `ALLOWLIST_DIGESTS` (see [Configure](#configure)). You supply only your API key and a KV namespace. You need Node 24 or later, a Cloudflare account, and `npx wrangler login` done once.
+[`wrangler.jsonc`](wrangler.jsonc) is filled in for `https://api.confidential.ai` (Confidential Kubernetes v0.144.0) and pins only its mesh CA, which is required: the router's mesh leaf must chain to it. The other pins are left out because they change on upgrades: node image measurements on every Confidential Kubernetes release, the route and allowlist digests on every route or policy update. The quote is still fully verified and binds the route digest the router attests, but this example does not read the operator-signed Trust Authority log, so it does not check the node image, the route manifest or the allowlist. To pin them, set `IMAGE_PINS`, `ROUTE_DIGESTS` and `ALLOWLIST_DIGESTS` (see [Configure](#configure)). You supply only your API key and a KV namespace. You need Node 24 or later, a Cloudflare account, and `npx wrangler login` done once.
 
 The steps assume this repository's layout: `worker.ts` imports `../../router-key.ts`, and `wrangler` comes from the repository's `package.json`. If you copied only `router-key.ts` and `attestation.ts` into your own project, fix that import path and install `wrangler` there.
 

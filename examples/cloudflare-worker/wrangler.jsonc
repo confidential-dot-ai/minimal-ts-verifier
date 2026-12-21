@@ -1,6 +1,6 @@
 {
-  // Ready to run against the candidate endpoint (Confidential Kubernetes v0.144.0). The URL and every pin
-  // below belong to this test endpoint and will change for production.
+  // Ready to run against https://api.confidential.ai (Confidential Kubernetes v0.144.0). The mesh CA below
+  // belongs to this cluster and changes only if the cluster is replaced or rotates its CA.
   // No nodejs_compat: router-key.ts and attestation.ts run on Web APIs alone.
   "name": "c8s-attestation-check",
   "main": "worker.ts",
@@ -8,7 +8,7 @@
   "triggers": { "crons": ["*/10 * * * *"] },
   "kv_namespaces": [{ "binding": "RECORDS", "id": "REPLACE_WITH_KV_NAMESPACE_ID" }],
   "vars": {
-    "ROUTER_URL": "https://api.candidate.confidential.ai",
+    "ROUTER_URL": "https://api.confidential.ai",
     "MESH_CA_PEM": "-----BEGIN CERTIFICATE-----\nMIIBqjCCATCgAwIBAgIRAKAm3t/dd/qvEtVszpVBl8wwCgYIKoZIzj0EAwMwFjEU\nMBIGA1UEAxMLYzhzIE1lc2ggQ0EwHhcNMjYxMjIxMDU1MjI2WhcNMjcxMjIxMDU1\nMjI2WjAWMRQwEgYDVQQDEwtjOHMgTWVzaCBDQTB2MBAGByqGSM49AgEGBSuBBAAi\nA2IABI0aR4y1g8N+JJp65pTurbGTYmGB8z1Yswpu0m3KUzkKHLpl4DUBkWqmK/AR\nyKsJ7uopwaoVekPhudSEaSBTlPr7sTWeU8FGjV7yofhVIHI4D04su5TtO19WY/iX\nyCpDyqNCMEAwDgYDVR0PAQH/BAQDAgEGMA8GA1UdEwEB/wQFMAMBAf8wHQYDVR0O\nBBYEFAHas4GyVPey54sV6RxmxpdQhgUZMAoGCCqGSM49BAMDA2gAMGUCMGQRGGR2\nIKdo/Ml23onUBTVyg0gjBjpenKhl2g0enVhFyOZOD7Mt8zV/Bzw+uWZ09wIxAMrM\nRCMeoMuhdk012RcSUv+1hrIyn3nW1W7iT9FeYQqLnHYMbgNUSUJGfdknzLY/Fw==\n-----END CERTIFICATE-----\n"
   }
   // API_KEY is set with `wrangler secret put API_KEY`.
