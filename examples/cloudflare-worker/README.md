@@ -63,7 +63,7 @@ With `API_KEY` set, the Worker spends your key for anyone who can reach its URL,
 
 ## Requirements
 
-- A router on Confidential Kubernetes v0.143.0 or later, with a front door that serves a certificate from a public CA (mode `acme` or `webpki`). A Worker's `fetch()` answers 526 for a `ta`-mode front door.
+- A router on the first Confidential Kubernetes release after v0.143.0 (with [confidential-kubernetes#2335](https://github.com/confidential-dot-ai/confidential-kubernetes/pull/2335)) or later, with a front door that serves a certificate from a public CA (mode `acme` or `webpki`). A Worker's `fetch()` answers 526 for a `ta`-mode front door.
 - CPU time, measured against the integration router: an `attest` takes 10-90 ms, sealing a request about 2.6 ms, and a streamed response about 0.25 ms per event, so a 4000-token stream takes about 1 s. For long outputs, raise `limits.cpu_ms` in `wrangler.jsonc`.
 
 ## Operating it
