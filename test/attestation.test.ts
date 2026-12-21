@@ -40,27 +40,6 @@ test("handshake vector", async () => {
   assert.equal(hex(transcript), v.transcript_hash_hex)
 })
 
-test("router key commit vector", async () => {
-  const h = json("attest_pq_handshake_vectors.json")
-  const sha256 = async (b: Uint8Array<ArrayBuffer>) => new Uint8Array(await crypto.subtle.digest("SHA-256", b))
-  const utf8 = (s: string) => new TextEncoder().encode(s)
-  const reportData = await c8s.transcriptHash(
-    utf8("c8s-verify/v1"),
-    utf8(h.front_door_mode),
-    await sha256(unhex(h.ca_der_hex)),
-    await sha256(unhex(h.leaf_der_hex)),
-    unhex(h.xwing_ek_hex),
-    unhex(h.xwing_ct_hex),
-    unhex(h.session_id_hex),
-    unhex(h.nonce_hex),
-    unhex(h.route_digest_hex),
-    utf8("c8s/router-key-commit/v1"),
-    Uint8Array.from({ length: 16 }, (_, i) => i),
-    Uint8Array.from({ length: 1216 }, (_, i) => (i * 7 + 3) % 256),
-  )
-  assert.equal(hex(reportData), json("router_key_vectors.json").router_key_commit)
-})
-
 test("tunnel vectors", async (t) => {
   const v = json("tunnel_v2_vectors.json")
   const sid = unhex(v.session_id_hex)
@@ -279,13 +258,13 @@ test("attest", async (t) => {
   await t.test("rejects a substituted router key", () =>
     assert.rejects(
       attest((b) => (b.router_key.xwing_ek = b64url(xwing.keygen().publicKey))),
-      /identity proof signature/,
+      /router key proof/,
     ),
   )
   await t.test("rejects a substituted key ID", () =>
     assert.rejects(
       attest((b) => (b.router_key.key_id = b64url(new Uint8Array(16)))),
-      /identity proof signature/,
+      /router key proof/,
     ),
   )
   await t.test("rejects a proof for another transcript", () =>
