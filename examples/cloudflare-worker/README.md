@@ -12,7 +12,7 @@ The Worker does not authenticate its callers. Anyone who can reach it can send r
 
 ## Quick start: the candidate endpoint
 
-[`wrangler.jsonc`](wrangler.jsonc) is filled in for the candidate endpoint at `https://api.candidate.confidential.ai` (Confidential Kubernetes v0.144.0): its mesh CA, node image measurements (MRTD, RTMR[1], RTMR[2]), route digest and allowlist digest. These belong to this endpoint and will change for production. You supply only your API key and a KV namespace. You need Node 24 or later, a Cloudflare account, and `npx wrangler login` done once.
+[`wrangler.jsonc`](wrangler.jsonc) is filled in for the candidate endpoint at `https://api.candidate.confidential.ai` (Confidential Kubernetes v0.144.0): its mesh CA and node image measurements (MRTD, RTMR[1], RTMR[2]). These belong to this endpoint and will change for production. It does not pin the route digest or the allowlist digest, since both change on every route or policy update: the quote binds the route digest the router attests, and the router's mesh leaf must chain to the pinned mesh CA. This example does not read the operator-signed Trust Authority log, so the route manifest's content is not checked; set `ROUTE_DIGESTS` and `ALLOWLIST_DIGESTS` (see [Configure](#configure)) to pin them. You supply only your API key and a KV namespace. You need Node 24 or later, a Cloudflare account, and `npx wrangler login` done once.
 
 The steps assume this repository's layout: `worker.ts` imports `../../router-key.ts`, and `wrangler` comes from the repository's `package.json`. If you copied only `router-key.ts` and `attestation.ts` into your own project, fix that import path and install `wrangler` there.
 
