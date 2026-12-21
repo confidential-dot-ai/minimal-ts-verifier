@@ -10,9 +10,9 @@
 
 The Worker does not authenticate its callers. Anyone who can reach it can send requests to the router: with their own credentials, or with yours when `API_KEY` is set. Put it behind Cloudflare Access or your own check.
 
-## Quick start: the candidate endpoint
+## Quick start: the integration test router
 
-[`wrangler.jsonc`](wrangler.jsonc) is filled in for the candidate endpoint at `https://api.candidate.confidential.ai` (Confidential Kubernetes v0.144.0): its mesh CA, node image measurements (MRTD, RTMR[1], RTMR[2]), route digest and allowlist digest. These belong to this endpoint and will change for production. You supply only your API key and a KV namespace. You need Node 24 or later, a Cloudflare account, and `npx wrangler login` done once.
+[`wrangler.jsonc`](wrangler.jsonc) is filled in for the integration test router at `https://router-tee-integration.confidential.ai` (Confidential Kubernetes v0.143.0): its mesh CA, node image measurements (MRTD, RTMR[1], RTMR[2]), route digest and allowlist digest. These belong to this test endpoint and will change for production. You supply only your API key and a KV namespace. You need Node 24 or later, a Cloudflare account, and `npx wrangler login` done once.
 
 The steps assume this repository's layout: `worker.ts` imports `../../router-key.ts`, and `wrangler` comes from the repository's `package.json`. If you copied only `router-key.ts` and `attestation.ts` into your own project, fix that import path and install `wrangler` there.
 
@@ -54,7 +54,7 @@ The steps assume this repository's layout: `worker.ts` imports `../../router-key
    ```sh
    curl -N https://YOUR_WORKER_NAME.YOUR_SUBDOMAIN.workers.dev/v1/chat/completions \
      -H "content-type: application/json" \
-     -d '{"model": "deepseek-ai/DeepSeek-V4.1-Flash-1017", "stream": true, "messages": [{"role": "user", "content": "Count from 1 to 10."}]}'
+     -d '{"model": "Qwen/Qwen3.5-0.8B", "stream": true, "messages": [{"role": "user", "content": "Count from 1 to 10."}]}'
    ```
 
 The first request attests, so it takes a second or two longer. `npx wrangler tail` shows attestation failures with their reason.
